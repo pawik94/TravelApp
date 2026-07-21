@@ -51,6 +51,7 @@ export default function TripScreen({ navigation, route }) {
   const [payPairId,     setPayPairId]     = useState(null);
   const [showPayDate,   setShowPayDate]   = useState(false);
   const [editingPayment, setEditingPayment] = useState(null);
+  const [tripClosed, setTripClosed] = useState(false);
 
   const loadAll = useCallback(async () => {
     const [tvl, cats, pymnts, prs] = await Promise.all([
@@ -211,23 +212,36 @@ export default function TripScreen({ navigation, route }) {
   );
 
   // ── TAB: Wydatki ──────────────────────────────────────────────────────────
-  const WydatkiTab = () => (
+  const WydatkiTab = () => {
+    const [showFilters, setShowFilters] = React.useState(false);
+    const hasFilter = !!(filterTvl || filterCat);
+    return (
     <View style={{flex:1}}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterBar} contentContainerStyle={styles.filterContent}>
-        <TouchableOpacity style={[styles.chip,!filterTvl&&!filterCat&&styles.chipActive]} onPress={()=>{setFilterTvl(null);setFilterCat(null);}}>
-          <Text style={[styles.chipText,!filterTvl&&!filterCat&&styles.chipTextActive]}>Wszyscy</Text>
-        </TouchableOpacity>
-        {travelers.map(t=>(
-          <TouchableOpacity key={t.id} style={[styles.chip,filterTvl===t.id&&styles.chipActive]} onPress={()=>{setFilterTvl(filterTvl===t.id?null:t.id);setFilterCat(null);}}>
-            <Text style={[styles.chipText,filterTvl===t.id&&styles.chipTextActive]}>👤 {t.name}</Text>
+      <TouchableOpacity
+        style={[styles.filterToggleBtn, hasFilter && styles.filterToggleBtnActive]}
+        onPress={()=>setShowFilters(v=>!v)} activeOpacity={0.75}>
+        <Text style={[styles.filterToggleTxt, hasFilter && styles.filterToggleTxtActive]}>
+          {'⚙ Filtruj'+(hasFilter?' ●':'')}
+        </Text>
+        <Text style={styles.filterToggleArrow}>{showFilters?'▲':'▼'}</Text>
+      </TouchableOpacity>
+      {showFilters&&(
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterBar} contentContainerStyle={styles.filterContent}>
+          <TouchableOpacity style={[styles.chip,!filterTvl&&!filterCat&&styles.chipActive]} onPress={()=>{setFilterTvl(null);setFilterCat(null);}}>
+            <Text style={[styles.chipText,!filterTvl&&!filterCat&&styles.chipTextActive]}>Wszyscy</Text>
           </TouchableOpacity>
-        ))}
-        {categories.map(c=>(
-          <TouchableOpacity key={c.id} style={[styles.chip,filterCat===c.id&&styles.chipActive,{borderColor:c.color}]} onPress={()=>{setFilterCat(filterCat===c.id?null:c.id);setFilterTvl(null);}}>
-            <Text style={[styles.chipText,filterCat===c.id&&{color:c.color}]}>{c.name}</Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
+          {travelers.map(t=>(
+            <TouchableOpacity key={t.id} style={[styles.chip,filterTvl===t.id&&styles.chipActive]} onPress={()=>{setFilterTvl(filterTvl===t.id?null:t.id);setFilterCat(null);}}>
+              <Text style={[styles.chipText,filterTvl===t.id&&styles.chipTextActive]}>👤 {t.name}</Text>
+            </TouchableOpacity>
+          ))}
+          {categories.map(c=>(
+            <TouchableOpacity key={c.id} style={[styles.chip,filterCat===c.id&&styles.chipActive,{borderColor:c.color}]} onPress={()=>{setFilterCat(filterCat===c.id?null:c.id);setFilterTvl(null);}}>
+              <Text style={[styles.chipText,filterCat===c.id&&{color:c.color}]}>{c.name}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
       <View style={styles.totalBar}>
         <Text style={styles.totalLabel}>{expenses.length} wydatków</Text>
         <Text style={styles.totalAmount}>{formatPLN(expenses.reduce((s,e)=>s+e.amount_pln,0))}</Text>
@@ -249,7 +263,7 @@ export default function TripScreen({ navigation, route }) {
         })()}
       </ScrollView>
     </View>
-  );
+  );};
 
   // ── TAB: Podsumowanie ─────────────────────────────────────────────────────
   const SummaryTab = () => {
@@ -260,35 +274,47 @@ export default function TripScreen({ navigation, route }) {
       if(!catMap[key]) catMap[key]={name:key,color:e.category_color||COLORS.textSecondary,total:0};
       catMap[key].total+=e.amount_pln;
     });
-    // Payment effects: +made -received
-    const payEff={};
-    travelers.forEach(t=>{payEff[t.id]=0;});
-    payments.forEach(p=>{
-      if(payEff[p.from_traveler]!==undefined) payEff[p.from_traveler]+=parseFloat(p.amount);
-      if(payEff[p.to_traveler]!==undefined)   payEff[p.to_traveler]  -=parseFloat(p.amount);
-    });
+
     return (
       <ScrollView contentContainerStyle={styles.summaryContent}>
         <Text style={styles.summaryHeader}>Suma całkowita</Text>
         <Text style={styles.grandTotal}>{formatPLN(expenses.reduce((s,e)=>s+e.amount_pln,0))}</Text>
-        <Text style={styles.summaryHeader}>Według osoby (po rozliczeniach)</Text>
-        {perPerson.map(p=>{
-          const eff=payEff[p.id]||0;
-          const effective=p.paid+eff;
-          return (
-            <View key={p.id} style={styles.summaryRow}>
-              <Text style={styles.summaryName} numberOfLines={1}>{'👤 '+p.name}</Text>
-              <View style={styles.summaryRight}>
-                {Math.abs(eff)>0.005&&(
-                  <Text style={styles.summaryAdjust} numberOfLines={1}>
-                    {formatPLN(p.paid)+(eff>0?' + '+formatPLN(eff):' − '+formatPLN(-eff))+' = '}
-                  </Text>
-                )}
-                <Text style={styles.summaryValue}>{formatPLN(effective)}</Text>
+        <Text style={styles.summaryHeader}>Koszty według osoby</Text>
+        {perPerson.map(p=>(
+          <View key={p.id} style={styles.summaryRow}>
+            <Text style={styles.summaryName} numberOfLines={1}>{'👤 '+p.name}</Text>
+            <Text style={styles.summaryValue}>{formatPLN(p.paid)}</Text>
+          </View>
+        ))}
+        <Text style={styles.summaryHeader}>Koszty walutowe (z marżą banku)</Text>
+        {(()=>{
+          const curMap={};
+          expenses.forEach(e=>{
+            if(e.currency==='PLN') return;
+            if(!curMap[e.currency]) curMap[e.currency]={currency:e.currency,totalOrig:0,totalPLN:0,rate:e.exchange_rate};
+            curMap[e.currency].totalOrig+=parseFloat(e.amount);
+            curMap[e.currency].totalPLN+=parseFloat(e.amount_pln);
+          });
+          const MARGIN={'EUR':0.03,'USD':0.03,'GBP':0.03,'CHF':0.03,'default':0.04};
+          return Object.values(curMap).map((c,i)=>{
+            const margin=MARGIN[c.currency]||MARGIN.default;
+            const nbpRate=c.totalPLN/c.totalOrig;
+            const bankRate=nbpRate*(1+margin);
+            const bankTotal=Math.ceil(c.totalOrig*bankRate);
+            return (
+              <View key={i}>
+                <View style={styles.summaryRow}>
+                  <Text style={styles.summaryName}>{c.currency}</Text>
+                  <Text style={styles.summaryValue}>{c.totalOrig.toFixed(2)+' '+c.currency}</Text>
+                </View>
+                <View style={[styles.summaryRow,{marginTop:-6,marginBottom:4}]}>
+                  <Text style={styles.summaryAdjust}>{'kurs NBP '+nbpRate.toFixed(4)+' → bank ~'+bankRate.toFixed(4)+' (+'+Math.round(margin*100)+'%)'}</Text>
+                  <Text style={[styles.summaryAdjust,{fontWeight:'700',color:COLORS.warning}]}>{'≈'+bankTotal+' zł'}</Text>
+                </View>
               </View>
-            </View>
-          );
-        })}
+            );
+          });
+        })()}
         <Text style={styles.summaryHeader}>Według kategorii</Text>
         {Object.values(catMap).sort((a,b)=>b.total-a.total).map((c,i)=>(
           <View key={i} style={styles.summaryRow}>
@@ -326,8 +352,8 @@ export default function TripScreen({ navigation, route }) {
         })}
 
         <Text style={styles.summaryHeader}>Co należy zrobić</Text>
-        {transactions.length===0
-          ?<View style={styles.settledBox}><Text style={styles.settledText}>✅ Wszyscy są rozliczeni!</Text></View>
+        {(tripClosed||transactions.length===0)
+          ?<View style={styles.settledBox}><Text style={styles.settledText}>{tripClosed?'🔒 Podróż zakończona':'✅ Wszyscy są rozliczeni!'}</Text></View>
           :transactions.map((tx,i)=>(
             <View key={i} style={styles.txRow}>
               <View style={styles.txInfo}>
@@ -348,6 +374,18 @@ export default function TripScreen({ navigation, route }) {
         <TouchableOpacity style={styles.addPayBtn} onPress={openPayModal}>
           <Text style={styles.addPayBtnText}>+ Zarejestruj płatność</Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.closeTripBtn, tripClosed && styles.closeTripBtnOpen]}
+          onPress={()=>setTripClosed(v=>!v)} activeOpacity={0.8}>
+          <Text style={styles.closeTripBtnTxt}>
+            {tripClosed ? '🔓 Wznów podróż' : '🔒 Zakończ podróż'}
+          </Text>
+        </TouchableOpacity>
+        {tripClosed&&transactions.length>0&&(
+          <View style={styles.closedHint}>
+            <Text style={styles.closedHintTxt}>Podróż zakończona — pozostałe różnice poniżej progu 2 zł zostały zignorowane</Text>
+          </View>
+        )}
 
         {payments.length>0 && (
           <>
@@ -501,7 +539,20 @@ const styles = StyleSheet.create({
   txTo:         {color:COLORS.success,fontSize:14,fontWeight:'600'},
   txPayBtn:     {backgroundColor:COLORS.primary,borderRadius:8,paddingVertical:9,alignItems:'center'},
   txPayBtnText: {color:COLORS.white,fontWeight:'700',fontSize:14},
-  addPayBtn:     {backgroundColor:COLORS.surfaceVariant,borderRadius:12,borderWidth:1,borderColor:COLORS.primary,padding:14,alignItems:'center',marginTop:16},
+  addPayBtn:    { margin:16, padding:14, backgroundColor:COLORS.surfaceVariant, borderRadius:12, alignItems:'center', borderWidth:1, borderColor:COLORS.border, borderStyle:'dashed' },
+  closeTripBtn:     { marginHorizontal:16, marginBottom:8, padding:14, backgroundColor:COLORS.surfaceVariant, borderRadius:12, alignItems:'center', borderWidth:1, borderColor:COLORS.border },
+  closeTripBtnOpen: { borderColor:COLORS.success },
+  closeTripBtnTxt:  { color:COLORS.text, fontWeight:'600', fontSize:14 },
+  closedHint:    { marginHorizontal:16, marginBottom:12, padding:12, backgroundColor:COLORS.surfaceVariant, borderRadius:10 },
+  closedHintTxt: { color:COLORS.textSecondary, fontSize:12, textAlign:'center' },
+  filterToggleBtn:      { flexDirection:'row', justifyContent:'space-between', alignItems:'center', margin:12, marginBottom:0, padding:10, backgroundColor:COLORS.surfaceVariant, borderRadius:10, borderWidth:1, borderColor:COLORS.border },
+  filterToggleBtnActive:{ borderColor:COLORS.primary },
+  filterToggleTxt:      { color:COLORS.textSecondary, fontSize:13, fontWeight:'600' },
+  filterToggleTxtActive:{ color:COLORS.primary },
+  filterToggleArrow:    { color:COLORS.textSecondary, fontSize:11 },
+  dayHeader:     { flexDirection:'row', justifyContent:'space-between', alignItems:'center', marginTop:12, marginBottom:6, paddingHorizontal:8, paddingVertical:6, backgroundColor:COLORS.surfaceVariant, borderRadius:8 },
+  dayHeaderTxt:  { color:COLORS.text, fontSize:13, fontWeight:'700' },
+  dayHeaderTotal:{ color:COLORS.primary, fontSize:13, fontWeight:'700' },
   addPayBtnText: {color:COLORS.primary,fontWeight:'700',fontSize:15},
   payRow:   {flexDirection:'row',alignItems:'center',backgroundColor:COLORS.surface,borderRadius:12,padding:14,marginBottom:8,borderWidth:1,borderColor:COLORS.border},
   payLeft:  {flex:1},
