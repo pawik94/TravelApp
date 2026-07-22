@@ -34,50 +34,20 @@ export const calculateSettlement = (travelers, expenses, payments = []) => {
     net: paid[t.id] - shouldPay[t.id],
   }));
 
-  // Apply registered payments
+  // Apply registered payments to nets
   payments.forEach(p => {
     const amount = parseFloat(p.amount);
     const from   = nets.find(n => n.id === p.from_traveler);
     const to     = nets.find(n => n.id === p.to_traveler);
-
-    if (p.on_behalf_pair && p.traveler1_id && p.traveler2_id) {
-      // Smart pair payment:
-      // 1. First cover each member's individual debt
-      // 2. Any surplus splits 50/50
-      const m1 = nets.find(n => n.id === p.traveler1_id);
-      const m2 = nets.find(n => n.id === p.traveler2_id);
-      if (m1 && m2) {
-        const debt1 = Math.max(0, -m1.net); // how much m1 owes (positive = owes)
-        const debt2 = Math.max(0, -m2.net); // how much m2 owes
-        const totalDebt = debt1 + debt2;
-
-        if (amount <= totalDebt) {
-          // Not enough to cover both — pay proportionally to their debt
-          if (totalDebt > 0) {
-            m1.net += amount * (debt1 / totalDebt);
-            m2.net += amount * (debt2 / totalDebt);
-          }
-        } else {
-          // Cover both debts fully, split surplus 50/50
-          m1.net = 0;
-          m2.net = 0;
-          const surplus = amount - totalDebt;
-          m1.net += surplus / 2;
-          m2.net += surplus / 2;
-        }
-      }
-    } else {
-      if (from) from.net += amount;
-    }
-    if (to) to.net -= amount;
+    if (from) from.net += amount;
+    if (to)   to.net   -= amount;
   });
 
   // Threshold: ignore differences below 2 PLN to avoid rounding noise
   const THRESHOLD = 1.99;
 
-  // Minimise transactions
-  const creditors = nets.filter(n => n.net >  THRESHOLD).map(n => ({ ...n })).sort((a,b) => b.net-a.net);
-  const debtors   = nets.filter(n => n.net < -THRESHOLD).map(n => ({ ...n })).sort((a,b) => a.net-b.net);
+  const creditors = nets.filter(n => n.net >  THRESHOLD).map(n => ({ ...n })).sort((a,b) => b.net - a.net);
+  const debtors   = nets.filter(n => n.net < -THRESHOLD).map(n => ({ ...n })).sort((a,b) => a.net - b.net);
   const transactions = [];
 
   while (creditors.length && debtors.length) {
@@ -86,7 +56,7 @@ export const calculateSettlement = (travelers, expenses, payments = []) => {
     const amount   = Math.min(creditor.net, -debtor.net);
     transactions.push({
       from: debtor.name, fromId: debtor.id,
-      to: creditor.name, toId: creditor.id,
+      to:   creditor.name, toId: creditor.id,
       amount: Math.round(amount),
     });
     creditor.net -= amount;
@@ -96,4 +66,60 @@ export const calculateSettlement = (travelers, expenses, payments = []) => {
   }
 
   return { balances: nets, transactions };
+};
+
+// ── Pair grouping helpers for display ─────────────────────────────────────────
+
+// Groups balances and transactions for display, respecting pair structure.
+// Returns { pairRows, soloRows, pairTxGroups, soloTxs }
+export const groupForDisplay = (balances, transactions, pairs) => {
+  const usedIds = new Set();
+
+  // Build pair rows in Bilans
+  const pairRows = [];
+  pairs.forEach(pair => {
+    const m1 = balances.find(b => b.id === pair.traveler1_id);
+    const m2 = balances.find(b => b.id === pair.traveler2_id);
+    if (!m1 || !m2) return;
+    usedIds.add(m1.id);
+    usedIds.add(m2.id);
+    pairRows.push({ pair, m1, m2, combinedNet: m1.net + m2.net });
+  });
+
+  // Solo rows — travelers not in any pair
+  const soloRows = balances.filter(b => !usedIds.has(b.id));
+
+  // Group transactions: if both members of a pair owe the same creditor, merge
+  const txUsed = new Set();
+  const pairTxGroups = [];
+
+  pairs.forEach(pair => {
+    // Find transactions where fromId is one of the pair members
+    const t1txs = transactions.filter((t,i) => t.fromId === pair.traveler1_id && !txUsed.has(i));
+    const t2txs = transactions.filter((t,i) => t.fromId === pair.traveler2_id && !txUsed.has(i));
+
+    // For each creditor that both members owe to
+    const creditorIds = new Set([...t1txs.map(t=>t.toId), ...t2txs.map(t=>t.toId)]);
+    creditorIds.forEach(creditorId => {
+      const tx1 = transactions.findIndex(t => t.fromId === pair.traveler1_id && t.toId === creditorId && !txUsed.has(transactions.indexOf(t)));
+      const tx2 = transactions.findIndex(t => t.fromId === pair.traveler2_id && t.toId === creditorId && !txUsed.has(transactions.indexOf(t)));
+      if (tx1 >= 0 && tx2 >= 0) {
+        txUsed.add(tx1); txUsed.add(tx2);
+        pairTxGroups.push({
+          pair,
+          fromId1: pair.traveler1_id, fromName1: transactions[tx1].from,
+          fromId2: pair.traveler2_id, fromName2: transactions[tx2].from,
+          toId: creditorId, toName: transactions[tx1].to,
+          amount1: transactions[tx1].amount,
+          amount2: transactions[tx2].amount,
+          totalAmount: transactions[tx1].amount + transactions[tx2].amount,
+        });
+      }
+    });
+  });
+
+  // Solo transactions — not part of a pair group
+  const soloTxs = transactions.filter((_,i) => !txUsed.has(i));
+
+  return { pairRows, soloRows, pairTxGroups, soloTxs };
 };

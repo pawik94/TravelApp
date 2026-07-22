@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet,
-  Alert, ScrollView, Share, Modal, TextInput, Switch,
+  Alert, ScrollView, Modal, TextInput, Switch,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { COLORS } from '../theme';
@@ -20,9 +20,9 @@ const dayLabel = (dateStr) => {
   if (dateStr === yesterday) return 'Wczoraj';
   return formatDate(dateStr);
 };
-import { calculateSettlement } from '../utils/settlement';
+import { calculateSettlement, groupForDisplay } from '../utils/settlement';
 import Header from '../components/Header';
-import { exportTripJSON } from '../utils/backup';
+import { exportTripJSON, exportTripCSVFile } from '../utils/backup';
 import ModalPicker from '../components/ModalPicker';
 
 const TABS = ['Wydatki', 'Podsumowanie', 'Rozliczenie'];
@@ -76,7 +76,7 @@ export default function TripScreen({ navigation, route }) {
           text: '📊 CSV (tabela wydatków)',
           onPress: async () => {
             const csv = await exportTripCSV(tripId);
-            await Share.share({ message: csv, title: `Wydatki - ${tripName}` });
+            await exportTripCSVFile(tripId, tripName, csv);
           },
         },
         {
@@ -169,7 +169,7 @@ export default function TripScreen({ navigation, route }) {
   const handleQuickPay = async (tx) => {
     await insertPayment({
       trip_id:tripId, from_traveler:tx.fromId, to_traveler:tx.toId,
-      amount:tx.amount, date:todayStr(), note:'', on_behalf_pair:null,
+      amount:tx.amount, date:todayStr(), note:'', on_behalf_pair:tx.pairId||null,
     });
     loadAll();
   };
@@ -226,21 +226,29 @@ export default function TripScreen({ navigation, route }) {
         <Text style={styles.filterToggleArrow}>{showFilters?'▲':'▼'}</Text>
       </TouchableOpacity>
       {showFilters&&(
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterBar} contentContainerStyle={styles.filterContent}>
-          <TouchableOpacity style={[styles.chip,!filterTvl&&!filterCat&&styles.chipActive]} onPress={()=>{setFilterTvl(null);setFilterCat(null);}}>
-            <Text style={[styles.chipText,!filterTvl&&!filterCat&&styles.chipTextActive]}>Wszyscy</Text>
+        <View style={styles.filterList}>
+          <TouchableOpacity style={[styles.filterItem,!filterTvl&&!filterCat&&styles.filterItemActive]}
+            onPress={()=>{setFilterTvl(null);setFilterCat(null);}}>
+            <Text style={[styles.filterItemTxt,!filterTvl&&!filterCat&&styles.filterItemTxtActive]}>Wszyscy</Text>
           </TouchableOpacity>
+          <Text style={styles.filterGroupLabel}>Osoby</Text>
           {travelers.map(t=>(
-            <TouchableOpacity key={t.id} style={[styles.chip,filterTvl===t.id&&styles.chipActive]} onPress={()=>{setFilterTvl(filterTvl===t.id?null:t.id);setFilterCat(null);}}>
-              <Text style={[styles.chipText,filterTvl===t.id&&styles.chipTextActive]}>👤 {t.name}</Text>
+            <TouchableOpacity key={t.id} style={[styles.filterItem,filterTvl===t.id&&styles.filterItemActive]}
+              onPress={()=>{setFilterTvl(filterTvl===t.id?null:t.id);setFilterCat(null);}}>
+              <Text style={[styles.filterItemTxt,filterTvl===t.id&&styles.filterItemTxtActive]}>{'👤  '+t.name}</Text>
+              {filterTvl===t.id&&<Text style={styles.filterCheck}>✓</Text>}
             </TouchableOpacity>
           ))}
+          {categories.length>0&&<Text style={styles.filterGroupLabel}>Kategorie</Text>}
           {categories.map(c=>(
-            <TouchableOpacity key={c.id} style={[styles.chip,filterCat===c.id&&styles.chipActive,{borderColor:c.color}]} onPress={()=>{setFilterCat(filterCat===c.id?null:c.id);setFilterTvl(null);}}>
-              <Text style={[styles.chipText,filterCat===c.id&&{color:c.color}]}>{c.name}</Text>
+            <TouchableOpacity key={c.id} style={[styles.filterItem,filterCat===c.id&&styles.filterItemActive]}
+              onPress={()=>{setFilterCat(filterCat===c.id?null:c.id);setFilterTvl(null);}}>
+              <View style={[styles.catDot,{backgroundColor:c.color,marginRight:10}]}/>
+              <Text style={[styles.filterItemTxt,filterCat===c.id&&{color:c.color}]}>{c.name}</Text>
+              {filterCat===c.id&&<Text style={[styles.filterCheck,{color:c.color}]}>✓</Text>}
             </TouchableOpacity>
           ))}
-        </ScrollView>
+        </View>
       )}
       <View style={styles.totalBar}>
         <Text style={styles.totalLabel}>{expenses.length} wydatków</Text>
@@ -267,18 +275,42 @@ export default function TripScreen({ navigation, route }) {
 
   // ── TAB: Podsumowanie ─────────────────────────────────────────────────────
   const SummaryTab = () => {
-    const perPerson = travelers.map(t=>({...t,paid:expenses.filter(e=>e.paid_by===t.id).reduce((s,e)=>s+e.amount_pln,0)}));
-    const catMap={};
-    expenses.forEach(e=>{
-      const key=e.category_name||'Bez kategorii';
-      if(!catMap[key]) catMap[key]={name:key,color:e.category_color||COLORS.textSecondary,total:0};
-      catMap[key].total+=e.amount_pln;
+    const totalPLN = expenses.reduce((s,e)=>s+parseFloat(e.amount_pln),0);
+    const costPerPerson = travelers.length > 0 ? totalPLN / travelers.length : 0;
+
+    // Currency breakdown
+    const curMap = {};
+    expenses.forEach(e => {
+      if (!curMap[e.currency]) curMap[e.currency] = 0;
+      curMap[e.currency] += parseFloat(e.amount);
+    });
+    const curBreakdown = Object.entries(curMap)
+      .map(([cur, amt]) => cur === 'PLN' ? cur+' '+Math.ceil(amt) : cur+' '+amt.toFixed(2))
+      .join('   ');
+
+    // Per-person costs (what they paid out)
+    const perPerson = travelers.map(t=>({
+      ...t,
+      paid: expenses.filter(e=>e.paid_by===t.id).reduce((s,e)=>s+parseFloat(e.amount_pln),0)
+    }));
+
+    // Per-category
+    const catMap = {};
+    expenses.forEach(e => {
+      const key = e.category_name||'Bez kategorii';
+      if (!catMap[key]) catMap[key] = {name:key, color:e.category_color||COLORS.textSecondary, total:0};
+      catMap[key].total += parseFloat(e.amount_pln);
     });
 
     return (
       <ScrollView contentContainerStyle={styles.summaryContent}>
-        <Text style={styles.summaryHeader}>Suma całkowita</Text>
-        <Text style={styles.grandTotal}>{formatPLN(expenses.reduce((s,e)=>s+e.amount_pln,0))}</Text>
+        <View style={styles.grandTotalBlock}>
+          <Text style={styles.summaryHeader}>Suma całkowita</Text>
+          <Text style={styles.grandTotal}>{formatPLN(totalPLN)}</Text>
+          {curBreakdown ? <Text style={styles.curBreakdown}>{'('+curBreakdown+')'}</Text> : null}
+          <Text style={styles.perPersonLine}>{'na osobę: ~'+formatPLN(costPerPerson)}</Text>
+        </View>
+
         <Text style={styles.summaryHeader}>Koszty według osoby</Text>
         {perPerson.map(p=>(
           <View key={p.id} style={styles.summaryRow}>
@@ -286,35 +318,7 @@ export default function TripScreen({ navigation, route }) {
             <Text style={styles.summaryValue}>{formatPLN(p.paid)}</Text>
           </View>
         ))}
-        <Text style={styles.summaryHeader}>Koszty walutowe (z marżą banku)</Text>
-        {(()=>{
-          const curMap={};
-          expenses.forEach(e=>{
-            if(e.currency==='PLN') return;
-            if(!curMap[e.currency]) curMap[e.currency]={currency:e.currency,totalOrig:0,totalPLN:0,rate:e.exchange_rate};
-            curMap[e.currency].totalOrig+=parseFloat(e.amount);
-            curMap[e.currency].totalPLN+=parseFloat(e.amount_pln);
-          });
-          const MARGIN={'EUR':0.03,'USD':0.03,'GBP':0.03,'CHF':0.03,'default':0.04};
-          return Object.values(curMap).map((c,i)=>{
-            const margin=MARGIN[c.currency]||MARGIN.default;
-            const nbpRate=c.totalPLN/c.totalOrig;
-            const bankRate=nbpRate*(1+margin);
-            const bankTotal=Math.ceil(c.totalOrig*bankRate);
-            return (
-              <View key={i}>
-                <View style={styles.summaryRow}>
-                  <Text style={styles.summaryName}>{c.currency}</Text>
-                  <Text style={styles.summaryValue}>{c.totalOrig.toFixed(2)+' '+c.currency}</Text>
-                </View>
-                <View style={[styles.summaryRow,{marginTop:-6,marginBottom:4}]}>
-                  <Text style={styles.summaryAdjust}>{'kurs NBP '+nbpRate.toFixed(4)+' → bank ~'+bankRate.toFixed(4)+' (+'+Math.round(margin*100)+'%)'}</Text>
-                  <Text style={[styles.summaryAdjust,{fontWeight:'700',color:COLORS.warning}]}>{'≈'+bankTotal+' zł'}</Text>
-                </View>
-              </View>
-            );
-          });
-        })()}
+
         <Text style={styles.summaryHeader}>Według kategorii</Text>
         {Object.values(catMap).sort((a,b)=>b.total-a.total).map((c,i)=>(
           <View key={i} style={styles.summaryRow}>
@@ -330,74 +334,110 @@ export default function TripScreen({ navigation, route }) {
   // ── TAB: Rozliczenie ─────────────────────────────────────────────────────
   const RozliczenieTab = () => {
     if (!settlement) return <Text style={styles.emptyText}>Brak danych</Text>;
-    const {balances,transactions} = settlement;
+    const {balances, transactions} = settlement;
+    const {pairRows, soloRows, pairTxGroups, soloTxs} = groupForDisplay(balances, transactions, pairs);
+
+    const THRESHOLD = 1.99;
+
     return (
       <ScrollView contentContainerStyle={styles.summaryContent}>
+
+        {/* ── Bilans ── */}
         <Text style={styles.summaryHeader}>Bilans</Text>
-        {balances.map(b=>{
-          const color=b.net>0.005?COLORS.success:b.net<-0.005?COLORS.error:COLORS.textSecondary;
+
+        {pairRows.map(({pair, m1, m2, combinedNet}) => {
+          const color = combinedNet > THRESHOLD ? COLORS.success : combinedNet < -THRESHOLD ? COLORS.error : COLORS.textSecondary;
           return (
-            <View key={b.id} style={styles.balanceRow}>
-              <Text style={styles.balanceName}>👤 {b.name}</Text>
+            <View key={pair.id} style={styles.balanceRow}>
+              <Text style={styles.balanceName}>{'👫 '+pair.name}</Text>
               <View style={{marginTop:4}}>
-                <Text style={styles.balanceSub}>Zapłacił wydatki: {formatPLN(b.paid)}</Text>
-                <Text style={styles.balanceSub}>Powinien: {formatPLN(b.shouldPay)}</Text>
+                <Text style={styles.balanceSub}>{m1.name+': '+formatPLN(m1.paid)+' zapł. / '+formatPLN(m1.shouldPay)+' powinien'}</Text>
+                <Text style={styles.balanceSub}>{m2.name+': '+formatPLN(m2.paid)+' zapł. / '+formatPLN(m2.shouldPay)+' powinien'}</Text>
                 <Text style={[styles.balanceNet,{color}]}>
-                  {b.net>0.005?'▲ należy mu się '+formatPLN(Math.abs(b.net)):
-                   b.net<-0.005?'▼ powinien oddać '+formatPLN(Math.abs(b.net)):'✓ rozliczony'}
+                  {combinedNet > THRESHOLD ? '▲ łącznie należy się '+formatPLN(combinedNet) :
+                   combinedNet < -THRESHOLD ? '▼ łącznie do zwrotu '+formatPLN(Math.abs(combinedNet)) : '✓ rozliczeni'}
                 </Text>
               </View>
             </View>
           );
         })}
 
-        <Text style={styles.summaryHeader}>Co należy zrobić</Text>
-        {(tripClosed||transactions.length===0)
-          ?<View style={styles.settledBox}><Text style={styles.settledText}>{tripClosed?'🔒 Podróż zakończona':'✅ Wszyscy są rozliczeni!'}</Text></View>
-          :transactions.map((tx,i)=>(
-            <View key={i} style={styles.txRow}>
-              <View style={styles.txInfo}>
-                <View style={styles.txNames}>
-                  <Text style={styles.txFrom}>{tx.from}</Text>
-                  <Text style={styles.txArrow}> → </Text>
-                  <Text style={styles.txTo}>{tx.to}</Text>
-                </View>
-                <Text style={styles.txAmount}>{formatPLN(tx.amount)}</Text>
+        {soloRows.map(b => {
+          const color = b.net > THRESHOLD ? COLORS.success : b.net < -THRESHOLD ? COLORS.error : COLORS.textSecondary;
+          return (
+            <View key={b.id} style={styles.balanceRow}>
+              <Text style={styles.balanceName}>{'👤 '+b.name}</Text>
+              <View style={{marginTop:4}}>
+                <Text style={styles.balanceSub}>{'Zapłacił: '+formatPLN(b.paid)+'  ·  Powinien: '+formatPLN(b.shouldPay)}</Text>
+                <Text style={[styles.balanceNet,{color}]}>
+                  {b.net > THRESHOLD ? '▲ należy mu się '+formatPLN(b.net) :
+                   b.net < -THRESHOLD ? '▼ powinien oddać '+formatPLN(Math.abs(b.net)) : '✓ rozliczony'}
+                </Text>
               </View>
-              <TouchableOpacity style={styles.txPayBtn} onPress={()=>handleQuickPay(tx)} activeOpacity={0.75}>
-                <Text style={styles.txPayBtnText}>✓ Zrealizuj</Text>
-              </TouchableOpacity>
             </View>
-          ))
+          );
+        })}
+
+        {/* ── Co należy zrobić ── */}
+        <Text style={styles.summaryHeader}>Co należy zrobić</Text>
+        {(tripClosed || (pairTxGroups.length === 0 && soloTxs.length === 0))
+          ? <View style={styles.settledBox}>
+              <Text style={styles.settledText}>{tripClosed ? '🔒 Podróż zakończona' : '✅ Wszyscy są rozliczeni!'}</Text>
+            </View>
+          : <>
+            {pairTxGroups.map((g,i) => (
+              <View key={'p'+i} style={styles.txRow}>
+                <View style={styles.txInfo}>
+                  <View style={styles.txNames}>
+                    <Text style={styles.txFrom}>{'👫 '+g.pair.name}</Text>
+                    <Text style={styles.txArrow}> → </Text>
+                    <Text style={styles.txTo}>{g.toName}</Text>
+                  </View>
+                  <Text style={styles.txAmount}>{formatPLN(g.totalAmount)}</Text>
+                </View>
+                <Text style={styles.txBreakdown}>{g.fromName1+': '+formatPLN(g.amount1)+'   '+g.fromName2+': '+formatPLN(g.amount2)}</Text>
+                <TouchableOpacity style={styles.txPayBtn} onPress={()=>handleQuickPay({
+                  fromId: g.fromId1, toId: g.toId, amount: g.totalAmount,
+                  pairId: g.pair.id, pairT1: g.fromId1, pairT2: g.fromId2,
+                })} activeOpacity={0.75}>
+                  <Text style={styles.txPayBtnText}>✓ Zrealizuj parę</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+            {soloTxs.map((tx,i) => (
+              <View key={'s'+i} style={styles.txRow}>
+                <View style={styles.txInfo}>
+                  <View style={styles.txNames}>
+                    <Text style={styles.txFrom}>{tx.from}</Text>
+                    <Text style={styles.txArrow}> → </Text>
+                    <Text style={styles.txTo}>{tx.to}</Text>
+                  </View>
+                  <Text style={styles.txAmount}>{formatPLN(tx.amount)}</Text>
+                </View>
+                <TouchableOpacity style={styles.txPayBtn} onPress={()=>handleQuickPay(tx)} activeOpacity={0.75}>
+                  <Text style={styles.txPayBtnText}>✓ Zrealizuj</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+          </>
         }
 
         <TouchableOpacity style={styles.addPayBtn} onPress={openPayModal}>
           <Text style={styles.addPayBtnText}>+ Zarejestruj płatność</Text>
         </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.closeTripBtn, tripClosed && styles.closeTripBtnOpen]}
+        <TouchableOpacity style={[styles.closeTripBtn, tripClosed && styles.closeTripBtnOpen]}
           onPress={()=>setTripClosed(v=>!v)} activeOpacity={0.8}>
-          <Text style={styles.closeTripBtnTxt}>
-            {tripClosed ? '🔓 Wznów podróż' : '🔒 Zakończ podróż'}
-          </Text>
+          <Text style={styles.closeTripBtnTxt}>{tripClosed ? '🔓 Wznów podróż' : '🔒 Zakończ podróż'}</Text>
         </TouchableOpacity>
-        {tripClosed&&transactions.length>0&&(
-          <View style={styles.closedHint}>
-            <Text style={styles.closedHintTxt}>Podróż zakończona — pozostałe różnice poniżej progu 2 zł zostały zignorowane</Text>
-          </View>
-        )}
 
-        {payments.length>0 && (
+        {payments.length > 0 && (
           <>
             <Text style={styles.summaryHeader}>Historia płatności</Text>
             {payments.map(p=>(
               <TouchableOpacity key={p.id} style={styles.payRow} onLongPress={()=>handlePaymentLongPress(p)} activeOpacity={0.75}>
                 <View style={styles.payLeft}>
-                  <Text style={styles.payNames}>
-                    {p.from_name} → {p.to_name}
-                    {p.pair_name?'  (za parę: '+p.pair_name+')':''}
-                  </Text>
-                  <Text style={styles.payDate}>{formatDate(p.date)}{p.note?'  ·  '+p.note:''}</Text>
+                  <Text style={styles.payNames}>{p.from_name+' → '+p.to_name+(p.pair_name ? '  (za parę: '+p.pair_name+')' : '')}</Text>
+                  <Text style={styles.payDate}>{formatDate(p.date)+(p.note ? '  ·  '+p.note : '')}</Text>
                 </View>
                 <Text style={styles.payAmount}>{formatPLN(p.amount)}</Text>
               </TouchableOpacity>
@@ -492,12 +532,6 @@ const styles = StyleSheet.create({
   tabBtnActive: {borderBottomWidth:2,borderBottomColor:COLORS.primary},
   tabText:      {color:COLORS.textSecondary,fontSize:14,fontWeight:'600'},
   tabTextActive:{color:COLORS.primary},
-  filterBar:    {maxHeight:48,backgroundColor:COLORS.surface,borderBottomWidth:1,borderBottomColor:COLORS.border},
-  filterContent:{flexDirection:'row',alignItems:'center',paddingHorizontal:12,paddingVertical:8,gap:8},
-  chip:         {paddingHorizontal:12,paddingVertical:6,borderRadius:20,backgroundColor:COLORS.surfaceVariant,borderWidth:1,borderColor:COLORS.border},
-  chipActive:   {backgroundColor:COLORS.primary,borderColor:COLORS.primary},
-  chipText:     {color:COLORS.textSecondary,fontSize:13,fontWeight:'500'},
-  chipTextActive:{color:COLORS.white},
   totalBar:     {flexDirection:'row',justifyContent:'space-between',paddingHorizontal:16,paddingVertical:10,backgroundColor:COLORS.surfaceVariant,borderBottomWidth:1,borderBottomColor:COLORS.border},
   totalLabel:   {color:COLORS.textSecondary,fontSize:13},
   totalAmount:  {color:COLORS.primary,fontSize:15,fontWeight:'700'},
@@ -517,7 +551,11 @@ const styles = StyleSheet.create({
   emptyText:    {textAlign:'center',color:COLORS.textSecondary,marginTop:40,fontSize:15},
   summaryContent:{padding:16,paddingBottom:40},
   summaryHeader: {fontSize:11,fontWeight:'700',color:COLORS.textSecondary,textTransform:'uppercase',letterSpacing:0.8,marginTop:20,marginBottom:10},
-  grandTotal:    {fontSize:36,fontWeight:'800',color:COLORS.primary,marginBottom:8},
+  grandTotalBlock:  { alignItems:'center', paddingVertical:16, marginBottom:8 },
+  grandTotal:       { color:COLORS.text, fontSize:36, fontWeight:'800', marginTop:4 },
+  curBreakdown:     { color:COLORS.textSecondary, fontSize:13, marginTop:6, textAlign:'center' },
+  perPersonLine:    { color:COLORS.primary, fontSize:13, marginTop:4, fontWeight:'600' },
+  txBreakdown:      { color:COLORS.textSecondary, fontSize:12, marginBottom:8, paddingHorizontal:2 },
   summaryRow:    {flexDirection:'row',alignItems:'center',paddingVertical:10,borderBottomWidth:1,borderBottomColor:COLORS.border},
   summaryRight:  {flex:1,flexDirection:'row',justifyContent:'flex-end',alignItems:'center'},
   catDotSm:      {width:10,height:10,borderRadius:5,marginRight:10},
@@ -550,6 +588,14 @@ const styles = StyleSheet.create({
   filterToggleTxt:      { color:COLORS.textSecondary, fontSize:13, fontWeight:'600' },
   filterToggleTxtActive:{ color:COLORS.primary },
   filterToggleArrow:    { color:COLORS.textSecondary, fontSize:11 },
+  filterList:           { marginHorizontal:12, marginTop:4, backgroundColor:COLORS.surfaceVariant, borderRadius:10, borderWidth:1, borderColor:COLORS.border, overflow:'hidden' },
+  filterGroupLabel:     { color:COLORS.textSecondary, fontSize:11, fontWeight:'700', textTransform:'uppercase', letterSpacing:0.8, paddingHorizontal:14, paddingTop:10, paddingBottom:4 },
+  filterItem:           { flexDirection:'row', alignItems:'center', paddingHorizontal:14, paddingVertical:12, borderTopWidth:1, borderTopColor:COLORS.border },
+  filterItemActive:     { backgroundColor:COLORS.surface },
+  filterItemTxt:        { flex:1, color:COLORS.text, fontSize:14 },
+  filterItemTxtActive:  { color:COLORS.primary, fontWeight:'600' },
+  filterCheck:          { color:COLORS.primary, fontSize:16, fontWeight:'700' },
+  filterToggleBtnActive:{ borderColor:COLORS.primary },
   dayHeader:     { flexDirection:'row', justifyContent:'space-between', alignItems:'center', marginTop:12, marginBottom:6, paddingHorizontal:8, paddingVertical:6, backgroundColor:COLORS.surfaceVariant, borderRadius:8 },
   dayHeaderTxt:  { color:COLORS.text, fontSize:13, fontWeight:'700' },
   dayHeaderTotal:{ color:COLORS.primary, fontSize:13, fontWeight:'700' },
