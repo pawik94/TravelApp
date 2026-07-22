@@ -40,7 +40,7 @@ export const exportTripJSON = async (tripId, tripName) => {
     const safeName = tripName.replace(/[^a-zA-Z0-9_-]/g, '_');
     const fileName = 'backup_' + safeName + '_' + Date.now() + '.json';
     const filePath = FileSystem.cacheDirectory + fileName;
-    await FileSystem.writeAsStringAsync(filePath, json, { encoding: FileSystem.EncodingType.UTF8 });
+    await FileSystem.writeAsStringAsync(filePath, json, { encoding: 'utf8' });
     await shareFile(filePath, 'application/json', 'Eksport: ' + tripName);
   } catch (e) {
     Alert.alert('Błąd', 'Nie udało się wyeksportować podróży.\n' + (e.message||''));
@@ -53,7 +53,7 @@ export const exportTripCSVFile = async (tripId, tripName, csvContent) => {
     const safeName = tripName.replace(/[^a-zA-Z0-9_-]/g, '_');
     const fileName = 'wydatki_' + safeName + '_' + Date.now() + '.csv';
     const filePath = FileSystem.cacheDirectory + fileName;
-    await FileSystem.writeAsStringAsync(filePath, csvContent, { encoding: FileSystem.EncodingType.UTF8 });
+    await FileSystem.writeAsStringAsync(filePath, csvContent, { encoding: 'utf8' });
     await shareFile(filePath, 'text/csv', 'Eksport CSV: ' + tripName);
   } catch (e) {
     Alert.alert('Błąd', 'Nie udało się wyeksportować CSV.\n' + (e.message||''));
@@ -90,7 +90,7 @@ export const exportAllTripsJSON = async () => {
     const json     = JSON.stringify(payload, null, 2);
     const fileName = 'TravelExpenses_backup_' + Date.now() + '.json';
     const filePath = FileSystem.cacheDirectory + fileName;
-    await FileSystem.writeAsStringAsync(filePath, json, { encoding: FileSystem.EncodingType.UTF8 });
+    await FileSystem.writeAsStringAsync(filePath, json, { encoding: 'utf8' });
     await shareFile(filePath, 'application/json', 'Kopia zapasowa Travel Expenses');
   } catch (e) {
     Alert.alert('Błąd eksportu', 'Nie udało się wyeksportować danych.\n' + (e.message||''));
@@ -112,7 +112,7 @@ export const importTripJSON = async () => {
 
   let backup;
   try {
-    const text = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.UTF8 });
+    const text = await FileSystem.readAsStringAsync(asset.uri, { encoding: 'utf8' });
     backup = JSON.parse(text);
   } catch (e) {
     Alert.alert('Błąd', 'Nieprawidłowy plik — nie można go odczytać.');
