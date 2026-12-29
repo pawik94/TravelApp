@@ -1,125 +1,113 @@
-export const calculateSettlement = (travelers, expenses, payments = []) => {
-  const paid      = {};
-  const shouldPay = {};
-  travelers.forEach(t => { paid[t.id] = 0; shouldPay[t.id] = 0; });
+const r2 = (x) => Math.round(x * 100) / 100;
 
-  expenses.forEach(expense => {
-    const amount = parseFloat(expense.amount_pln);
-    if (paid[expense.paid_by] !== undefined) paid[expense.paid_by] += amount;
-
-    if (expense.is_shared) {
-      const share = amount / travelers.length;
-      travelers.forEach(t => { if (shouldPay[t.id] !== undefined) shouldPay[t.id] += share; });
+// Jednostka rozliczeniowa = para (obie osoby razem) albo pojedynczy uczestnik
+// (uczestnik z wagą 2 to np. znajoma para dodana jako jedno pole).
+export const buildUnits = (travelers, pairs = []) => {
+  const pairOf = new Map();
+  pairs.forEach((p) => { pairOf.set(p.traveler1_id, p); pairOf.set(p.traveler2_id, p); });
+  const units = [];
+  const seen = new Set();
+  travelers.forEach((t) => {
+    const p = pairOf.get(t.id);
+    if (p) {
+      const key = 'p' + p.id;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const members = travelers.filter((x) => x.id === p.traveler1_id || x.id === p.traveler2_id);
+      units.push({
+        key, name: p.name, isPair: true,
+        memberIds: members.map((m) => m.id),
+        memberNames: members.map((m) => m.name),
+        repId: members[0] ? members[0].id : p.traveler1_id,
+        size: members.reduce((s, m) => s + (Number(m.weight) || 1), 0),
+      });
     } else {
-      const shares = expense.shares || [];
-      const hasCustom = shares.some(s => s.custom_amount != null);
-      if (hasCustom) {
-        shares.forEach(s => {
-          const amt = s.custom_amount != null ? parseFloat(s.custom_amount) : 0;
-          if (shouldPay[s.traveler_id] !== undefined) shouldPay[s.traveler_id] += amt;
-        });
-      } else {
-        const ids = shares.map(s => s.traveler_id).filter(id => shouldPay[id] !== undefined);
-        if (ids.length) {
-          const share = amount / ids.length;
-          ids.forEach(id => { shouldPay[id] += share; });
-        }
-      }
+      const w = Number(t.weight) || 1;
+      units.push({
+        key: 't' + t.id, name: t.name, isPair: false,
+        memberIds: [t.id], memberNames: [t.name], repId: t.id, size: w,
+      });
     }
   });
-
-  const nets = travelers.map(t => ({
-    id: t.id, name: t.name,
-    paid: paid[t.id], shouldPay: shouldPay[t.id],
-    net: paid[t.id] - shouldPay[t.id],
-  }));
-
-  // Apply registered payments to nets
-  payments.forEach(p => {
-    const amount = parseFloat(p.amount);
-    const from   = nets.find(n => n.id === p.from_traveler);
-    const to     = nets.find(n => n.id === p.to_traveler);
-    if (from) from.net += amount;
-    if (to)   to.net   -= amount;
-  });
-
-  // Threshold: ignore differences below 2 PLN to avoid rounding noise
-  const THRESHOLD = 1.99;
-
-  const creditors = nets.filter(n => n.net >  THRESHOLD).map(n => ({ ...n })).sort((a,b) => b.net - a.net);
-  const debtors   = nets.filter(n => n.net < -THRESHOLD).map(n => ({ ...n })).sort((a,b) => a.net - b.net);
-  const transactions = [];
-
-  while (creditors.length && debtors.length) {
-    const creditor = creditors[0];
-    const debtor   = debtors[0];
-    const amount   = Math.min(creditor.net, -debtor.net);
-    transactions.push({
-      from: debtor.name, fromId: debtor.id,
-      to:   creditor.name, toId: creditor.id,
-      amount: Math.round(amount),
-    });
-    creditor.net -= amount;
-    debtor.net   += amount;
-    if (creditor.net <= THRESHOLD)  creditors.shift();
-    if (-debtor.net  <= THRESHOLD)  debtors.shift();
-  }
-
-  return { balances: nets, transactions };
+  return units;
 };
 
-// ── Pair grouping helpers for display ─────────────────────────────────────────
+export const calculateSettlement = (travelers, expenses, payments = [], pairs = []) => {
+  const units = buildUnits(travelers, pairs);
+  const unitOf = {};
+  units.forEach((u) => u.memberIds.forEach((id) => { unitOf[id] = u.key; }));
+  const weightOf = {};
+  travelers.forEach((t) => { weightOf[t.id] = Number(t.weight) || 1; });
+  const totalWeight = travelers.reduce((s, t) => s + weightOf[t.id], 0);
 
-// Groups balances and transactions for display, respecting pair structure.
-// Returns { pairRows, soloRows, pairTxGroups, soloTxs }
-export const groupForDisplay = (balances, transactions, pairs) => {
-  const usedIds = new Set();
+  const paid = {};
+  const shouldPay = {};
+  travelers.forEach((t) => { paid[t.id] = 0; shouldPay[t.id] = 0; });
 
-  // Build pair rows in Bilans
-  const pairRows = [];
-  pairs.forEach(pair => {
-    const m1 = balances.find(b => b.id === pair.traveler1_id);
-    const m2 = balances.find(b => b.id === pair.traveler2_id);
-    if (!m1 || !m2) return;
-    usedIds.add(m1.id);
-    usedIds.add(m2.id);
-    pairRows.push({ pair, m1, m2, combinedNet: m1.net + m2.net });
-  });
+  expenses.forEach((exp) => {
+    const amount = parseFloat(exp.amount_pln) || 0;
+    if (paid[exp.paid_by] !== undefined) paid[exp.paid_by] += amount;
 
-  // Solo rows — travelers not in any pair
-  const soloRows = balances.filter(b => !usedIds.has(b.id));
+    const shares = exp.is_shared ? [] : (exp.shares || []).filter((s) => weightOf[s.traveler_id] !== undefined);
 
-  // Group transactions: if both members of a pair owe the same creditor, merge
-  const txUsed = new Set();
-  const pairTxGroups = [];
+    if (shares.length === 0) {
+      // wydatek wspólny: równo na osoby (uczestnik z wagą 2 = 2 osoby)
+      travelers.forEach((t) => { shouldPay[t.id] += (amount * weightOf[t.id]) / totalWeight; });
+      return;
+    }
 
-  pairs.forEach(pair => {
-    // Find transactions where fromId is one of the pair members
-    const t1txs = transactions.filter((t,i) => t.fromId === pair.traveler1_id && !txUsed.has(i));
-    const t2txs = transactions.filter((t,i) => t.fromId === pair.traveler2_id && !txUsed.has(i));
-
-    // For each creditor that both members owe to
-    const creditorIds = new Set([...t1txs.map(t=>t.toId), ...t2txs.map(t=>t.toId)]);
-    creditorIds.forEach(creditorId => {
-      const tx1 = transactions.findIndex(t => t.fromId === pair.traveler1_id && t.toId === creditorId && !txUsed.has(transactions.indexOf(t)));
-      const tx2 = transactions.findIndex(t => t.fromId === pair.traveler2_id && t.toId === creditorId && !txUsed.has(transactions.indexOf(t)));
-      if (tx1 >= 0 && tx2 >= 0) {
-        txUsed.add(tx1); txUsed.add(tx2);
-        pairTxGroups.push({
-          pair,
-          fromId1: pair.traveler1_id, fromName1: transactions[tx1].from,
-          fromId2: pair.traveler2_id, fromName2: transactions[tx2].from,
-          toId: creditorId, toName: transactions[tx1].to,
-          amount1: transactions[tx1].amount,
-          amount2: transactions[tx2].amount,
-          totalAmount: transactions[tx1].amount + transactions[tx2].amount,
-        });
+    const hasCustom = shares.some((s) => s.custom_amount != null);
+    if (hasCustom) {
+      const sumCustom = shares.reduce((s, x) => s + (parseFloat(x.custom_amount) || 0), 0);
+      if (sumCustom > 0) {
+        const factor = amount / sumCustom; // zabezpieczenie, gdyby suma kwot nie zgadzała się z kwotą wydatku
+        shares.forEach((s) => { shouldPay[s.traveler_id] += (parseFloat(s.custom_amount) || 0) * factor; });
+        return;
       }
-    });
+    }
+    const w = shares.reduce((s, x) => s + weightOf[x.traveler_id], 0);
+    shares.forEach((s) => { shouldPay[s.traveler_id] += (amount * weightOf[s.traveler_id]) / w; });
   });
 
-  // Solo transactions — not part of a pair group
-  const soloTxs = transactions.filter((_,i) => !txUsed.has(i));
+  const byKey = {};
+  units.forEach((u) => {
+    byKey[u.key] = { id: u.key, name: u.name, isPair: u.isPair, members: u.memberNames, size: u.size, paid: 0, shouldPay: 0, sent: 0, received: 0 };
+  });
+  travelers.forEach((t) => {
+    const u = byKey[unitOf[t.id]];
+    if (!u) return;
+    u.paid += paid[t.id];
+    u.shouldPay += shouldPay[t.id];
+  });
+  payments.forEach((p) => {
+    const amount = parseFloat(p.amount) || 0;
+    const from = byKey[unitOf[p.from_traveler]];
+    const to = byKey[unitOf[p.to_traveler]];
+    if (from) from.sent += amount;
+    if (to) to.received += amount;
+  });
 
-  return { pairRows, soloRows, pairTxGroups, soloTxs };
+  const balances = units.map((u) => {
+    const b = byKey[u.key];
+    const net = b.paid - b.shouldPay + b.sent - b.received;
+    const effective = b.paid + b.sent - b.received; // koszt po uwzględnieniu przelewów
+    return { ...b, paid: r2(b.paid), shouldPay: r2(b.shouldPay), sent: r2(b.sent), received: r2(b.received), net: r2(net), effective: r2(effective) };
+  });
+
+  const work = balances.map((b) => ({ ...b }));
+  const creditors = work.filter((n) => n.net > 0.005).sort((a, b) => b.net - a.net);
+  const debtors = work.filter((n) => n.net < -0.005).sort((a, b) => a.net - b.net);
+  const transactions = [];
+  while (creditors.length && debtors.length) {
+    const c = creditors[0];
+    const d = debtors[0];
+    const amount = Math.min(c.net, -d.net);
+    transactions.push({ from: d.name, fromKey: d.id, to: c.name, toKey: c.id, amount: r2(amount) });
+    c.net -= amount;
+    d.net += amount;
+    if (c.net < 0.005) creditors.shift();
+    if (-d.net < 0.005) debtors.shift();
+  }
+
+  return { balances, transactions, units };
 };

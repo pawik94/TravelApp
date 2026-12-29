@@ -15,7 +15,7 @@ export default function ModalPicker({ value, options, onChange, placeholder='Wyb
         </View>
         <Text style={styles.chevron}>›</Text>
       </TouchableOpacity>
-      <Modal visible={visible} transparent animationType="slide" statusBarTranslucent>
+      <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setVisible(false)}>
         <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={() => setVisible(false)}>
           <View style={styles.sheet} onStartShouldSetResponder={() => true}>
             <View style={styles.handle} />

@@ -48,7 +48,7 @@ export default function CategoriesScreen({ route, navigation }) {
       <TouchableOpacity style={styles.fab} onPress={openNew} activeOpacity={0.85}>
         <Text style={styles.fabIcon}>+</Text>
       </TouchableOpacity>
-      <Modal visible={showModal} transparent animationType="slide" statusBarTranslucent>
+      <Modal visible={showModal} transparent animationType="slide" statusBarTranslucent onRequestClose={()=>setShowModal(false)}>
         <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={()=>setShowModal(false)}>
           <View style={styles.sheet} onStartShouldSetResponder={()=>true}>
             <View style={styles.handle} />
