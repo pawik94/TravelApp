@@ -16,6 +16,7 @@ export default function HomeScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [showFinished, setShowFinished] = useState(false);
+  const [showStats, setShowStats] = useState(false);
   const [yearFilter, setYearFilter] = useState('all');
   const [menuTrip, setMenuTrip] = useState(null);
 
@@ -139,8 +140,10 @@ export default function HomeScreen({ navigation }) {
 
         {trips.length > 0 && (
           <>
-            <Text style={[styles.sectionTitle, { marginTop: 28 }]}>Statystyki wszystkich podróży</Text>
-            {globalRows.length === 0 ? (
+            <TouchableOpacity style={[styles.collapseBtn, { marginTop: 20 }]} onPress={() => setShowStats((v) => !v)} activeOpacity={0.7}>
+              <Text style={styles.collapseText}>{showStats ? '▼' : '▶'}  Statystyki wszystkich podróży</Text>
+            </TouchableOpacity>
+            {!showStats ? null : globalRows.length === 0 ? (
               <Text style={styles.sectionHint}>Brak wydatków do podsumowania</Text>
             ) : (
               <View style={styles.statsBox}>

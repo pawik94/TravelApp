@@ -1,21 +1,22 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, StyleSheet,
-  Alert, ScrollView, Share, Modal, TextInput,
+  Alert, ScrollView, Share, Modal, TextInput, Switch,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { COLORS } from '../theme';
+import { COLORS, PAYMENT_METHODS } from '../theme';
 import {
   getExpenses, deleteExpense, getTravelers, getCategories,
   getExpensesForSettlement, exportTripCSV,
-  getPayments, insertPayment, deletePayment, getPairs,
+  getPayments, insertPayment, updatePayment, deletePayment, getPairs,
 } from '../database/db';
 import { formatPLN, formatAmount, formatDate, todayStr, toDateStr, parseDate, toNum } from '../utils/currency';
-import { calculateSettlement, buildUnits } from '../utils/settlement';
+import { calculateSettlement, SETTLE_TOLERANCE } from '../utils/settlement';
 import Header from '../components/Header';
 import ModalPicker from '../components/ModalPicker';
 
 const TABS = ['Wydatki', 'Podsumowanie', 'Rozliczenie'];
+const NO_CATEGORY = -1;
 
 export default function TripScreen({ navigation, route }) {
   const { tripId, tripName } = route.params;
@@ -24,26 +25,27 @@ export default function TripScreen({ navigation, route }) {
   const [travelers, setTravelers] = useState([]);
   const [categories, setCategories] = useState([]);
   const [pairs, setPairs] = useState([]);
-  const [filterTvl, setFilterTvl] = useState(null);
-  const [filterCat, setFilterCat] = useState(null);
   const [settlement, setSettlement] = useState(null);
   const [payments, setPayments] = useState([]);
+  const [busy, setBusy] = useState(false);
 
-  // Modal płatności (między jednostkami: para = jedna pozycja)
+  // Filtry (puste = bez ograniczeń)
+  const [showFilters, setShowFilters] = useState(false);
+  const [fCats, setFCats] = useState([]);
+  const [fPeople, setFPeople] = useState([]);
+  const [fMethods, setFMethods] = useState([]);
+
+  // Modal płatności (nowa / edycja)
   const [showPayModal, setShowPayModal] = useState(false);
+  const [editPayId, setEditPayId] = useState(null);
   const [payFrom, setPayFrom] = useState(null);
   const [payTo, setPayTo] = useState(null);
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState(todayStr());
   const [payNote, setPayNote] = useState('');
+  const [payForPair, setPayForPair] = useState(false);
+  const [payPairId, setPayPairId] = useState(null);
   const [showPayDate, setShowPayDate] = useState(false);
-
-  const units = useMemo(() => buildUnits(travelers, pairs), [travelers, pairs]);
-  const unitNameOfTraveler = useMemo(() => {
-    const m = {};
-    units.forEach((u) => u.memberIds.forEach((id) => { m[id] = u.name; }));
-    return m;
-  }, [units]);
 
   const loadAll = useCallback(async () => {
     const [tvl, cats, pymnts, prs, exps, settleExps] = await Promise.all([
@@ -57,7 +59,16 @@ export default function TripScreen({ navigation, route }) {
   useEffect(() => { loadAll(); }, [loadAll]);
 
   const expenses = allExpenses.filter((e) =>
-    (!filterTvl || e.paid_by === filterTvl) && (!filterCat || e.category_id === filterCat));
+    (fCats.length === 0 || fCats.includes(e.category_id == null ? NO_CATEGORY : e.category_id)) &&
+    (fPeople.length === 0 || fPeople.includes(e.paid_by)) &&
+    (fMethods.length === 0 || fMethods.includes(e.method)));
+  const filterCount = fCats.length + fPeople.length + fMethods.length;
+  const clearFilters = () => { setFCats([]); setFPeople([]); setFMethods([]); };
+  const toggleIn = (arr, setArr, v) => setArr(arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
+
+  const methodList = [...PAYMENT_METHODS, ...allExpenses.map((e) => e.method).filter((m) => m && !PAYMENT_METHODS.includes(m))]
+    .filter((m, i, a) => a.indexOf(m) === i);
+  const hasNoCategory = allExpenses.some((e) => e.category_id == null);
 
   const handleExport = async () => {
     const csv = await exportTripCSV(tripId);
@@ -71,30 +82,48 @@ export default function TripScreen({ navigation, route }) {
     ]);
   };
 
-  const openPayModal = () => {
-    setPayFrom(units[0] ? units[0].key : null);
-    setPayTo(units[1] ? units[1].key : null);
-    setPayAmount(''); setPayDate(todayStr()); setPayNote('');
+  // ── płatności ──
+  const openPayModal = (p) => {
+    if (p) {
+      setEditPayId(p.id); setPayFrom(p.from_traveler); setPayTo(p.to_traveler);
+      setPayAmount(String(p.amount)); setPayDate(p.date); setPayNote(p.note || '');
+      setPayForPair(!!p.on_behalf_pair); setPayPairId(p.on_behalf_pair || (pairs[0] ? pairs[0].id : null));
+    } else {
+      setEditPayId(null); setPayFrom(travelers[0] ? travelers[0].id : null); setPayTo(travelers[1] ? travelers[1].id : null);
+      setPayAmount(''); setPayDate(todayStr()); setPayNote('');
+      setPayForPair(false); setPayPairId(pairs[0] ? pairs[0].id : null);
+    }
     setShowPayModal(true);
   };
 
   const handleSavePayment = async () => {
     if (!payFrom || !payTo) { Alert.alert('Błąd', 'Wybierz, kto płaci i komu'); return; }
-    if (payFrom === payTo) { Alert.alert('Błąd', 'Płatność musi być między różnymi osobami / parami'); return; }
+    if (payFrom === payTo) { Alert.alert('Błąd', 'Nie można przelać samemu sobie'); return; }
     const amt = toNum(payAmount);
     if (isNaN(amt) || amt <= 0) { Alert.alert('Błąd', 'Wpisz kwotę'); return; }
-    const fromUnit = units.find((u) => u.key === payFrom);
-    const toUnit = units.find((u) => u.key === payTo);
-    await insertPayment({ trip_id: tripId, from_traveler: fromUnit.repId, to_traveler: toUnit.repId, amount: amt, date: payDate, note: payNote.trim() });
+    if (payForPair && !payPairId) { Alert.alert('Błąd', 'Wybierz parę'); return; }
+    const data = { trip_id: tripId, from_traveler: payFrom, to_traveler: payTo, amount: amt, date: payDate, note: payNote.trim(), on_behalf_pair: payForPair ? payPairId : null };
+    if (editPayId) await updatePayment({ ...data, id: editPayId });
+    else await insertPayment(data);
     setShowPayModal(false);
     loadAll();
   };
 
-  const handleDeletePayment = (p) => {
-    Alert.alert('Usuń płatność', `Usunąć wpłatę ${formatPLN(p.amount)}?`, [
+  const handleDeletePayment = () => {
+    Alert.alert('Usuń płatność', 'Usunąć tę płatność z historii?', [
       { text: 'Anuluj', style: 'cancel' },
-      { text: 'Usuń', style: 'destructive', onPress: async () => { await deletePayment(p.id); loadAll(); } },
+      { text: 'Usuń', style: 'destructive', onPress: async () => { await deletePayment(editPayId); setShowPayModal(false); loadAll(); } },
     ]);
+  };
+
+  // "Zrealizowane": zapisuje podpowiedziany przelew jako zwrot z dzisiejszą datą
+  const realize = async (tx) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await insertPayment({ trip_id: tripId, from_traveler: tx.fromId, to_traveler: tx.toId, amount: tx.amount, date: todayStr(), note: 'Zwrot' });
+      await loadAll();
+    } finally { setBusy(false); }
   };
 
   const RightButtons = () => (
@@ -130,28 +159,20 @@ export default function TripScreen({ navigation, route }) {
   // ── TAB: Wydatki ──
   const renderWydatki = () => (
     <View style={{ flex: 1 }}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterBar} contentContainerStyle={styles.filterContent}>
-        <TouchableOpacity style={[styles.chip, !filterTvl && !filterCat && styles.chipActive]} onPress={() => { setFilterTvl(null); setFilterCat(null); }}>
-          <Text style={[styles.chipText, !filterTvl && !filterCat && styles.chipTextActive]}>Wszyscy</Text>
+      <View style={styles.filterRow}>
+        <TouchableOpacity style={[styles.filterBtn, filterCount > 0 && styles.filterBtnActive]} onPress={() => setShowFilters(true)} activeOpacity={0.8}>
+          <Text style={[styles.filterBtnText, filterCount > 0 && styles.filterBtnTextActive]}>⚙︎ Filtry{filterCount > 0 ? ` (${filterCount})` : ''}</Text>
         </TouchableOpacity>
-        {travelers.map((t) => (
-          <TouchableOpacity key={t.id} style={[styles.chip, filterTvl === t.id && styles.chipActive]} onPress={() => { setFilterTvl(filterTvl === t.id ? null : t.id); setFilterCat(null); }}>
-            <Text style={[styles.chipText, filterTvl === t.id && styles.chipTextActive]}>👤 {t.name}</Text>
-          </TouchableOpacity>
-        ))}
-        {categories.map((c) => (
-          <TouchableOpacity key={c.id} style={[styles.chip, filterCat === c.id && styles.chipActive, { borderColor: c.color }]} onPress={() => { setFilterCat(filterCat === c.id ? null : c.id); setFilterTvl(null); }}>
-            <Text style={[styles.chipText, filterCat === c.id && styles.chipTextActive]}>{c.name}</Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-      <View style={styles.totalBar}>
-        <Text style={styles.totalLabel}>{expenses.length} wydatków</Text>
+        {filterCount > 0 ? (
+          <TouchableOpacity onPress={clearFilters} hitSlop={8}><Text style={styles.clearText}>Wyczyść</Text></TouchableOpacity>
+        ) : null}
+        <View style={{ flex: 1 }} />
+        <Text style={styles.totalLabel}>{expenses.length} wydatków  ·  </Text>
         <Text style={styles.totalAmount}>{formatPLN(expenses.reduce((s, e) => s + e.amount_pln, 0))}</Text>
       </View>
       <FlatList data={expenses} keyExtractor={(item) => String(item.id)} renderItem={renderExpenseItem}
         contentContainerStyle={styles.expList}
-        ListEmptyComponent={<Text style={styles.emptyText}>Brak wydatków</Text>} />
+        ListEmptyComponent={<Text style={styles.emptyText}>{filterCount > 0 ? 'Brak wydatków dla wybranych filtrów' : 'Brak wydatków'}</Text>} />
     </View>
   );
 
@@ -175,9 +196,9 @@ export default function TripScreen({ navigation, route }) {
           return (
             <View key={b.id} style={styles.costRow}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.summaryName}>{b.isPair ? '👫' : (b.size > 1 ? '👥' : '👤')} {b.name}</Text>
+                <Text style={styles.summaryName}>{b.weight > 1 ? '👥' : '👤'} {b.name}</Text>
                 <Text style={styles.costSub}>
-                  zapłacone wydatki {formatPLN(b.paid)}{Math.abs(adj) > 0.005 ? `  ·  przelewy ${adj > 0 ? '+' : '−'}${formatPLN(Math.abs(adj))}` : ''}
+                  zapłacone wydatki {formatPLN(b.paid)}{Math.abs(adj) >= 0.5 ? `  ·  przelewy ${adj > 0 ? '+' : '−'}${formatPLN(Math.abs(adj))}` : ''}
                 </Text>
               </View>
               <Text style={styles.summaryValue}>{formatPLN(b.effective)}</Text>
@@ -205,16 +226,15 @@ export default function TripScreen({ navigation, route }) {
       <ScrollView contentContainerStyle={styles.summaryContent}>
         <Text style={styles.summaryHeader}>Bilans</Text>
         {balances.map((b) => {
-          const color = b.net > 0.005 ? COLORS.success : b.net < -0.005 ? COLORS.error : COLORS.textSecondary;
+          const color = b.settled ? COLORS.textSecondary : b.net > 0 ? COLORS.success : COLORS.error;
           return (
             <View key={b.id} style={styles.balanceRow}>
-              <Text style={styles.balanceName}>{b.isPair ? '👫' : (b.size > 1 ? '👥' : '👤')} {b.name}</Text>
-              {b.isPair ? <Text style={styles.balanceMembers}>{b.members.join(' + ')}</Text> : null}
+              <Text style={styles.balanceName}>{b.weight > 1 ? '👥' : '👤'} {b.name}{b.weight > 1 ? '  (2 os.)' : ''}</Text>
               <View style={{ marginTop: 4 }}>
                 <Text style={styles.balanceSub}>Zapłacił wydatki: {formatPLN(b.paid)}  ·  Powinien: {formatPLN(b.shouldPay)}</Text>
-                {(b.sent > 0.005 || b.received > 0.005) ? <Text style={styles.balanceSub}>Przelewy: wysłał {formatPLN(b.sent)}  ·  otrzymał {formatPLN(b.received)}</Text> : null}
+                {(b.sent > 0.5 || b.received > 0.5) ? <Text style={styles.balanceSub}>Przelewy: wysłał {formatPLN(b.sent)}  ·  otrzymał {formatPLN(b.received)}</Text> : null}
                 <Text style={[styles.balanceNet, { color }]}>
-                  {b.net > 0.005 ? `▲ należy mu się ${formatPLN(Math.abs(b.net))}` : b.net < -0.005 ? `▼ powinien oddać ${formatPLN(Math.abs(b.net))}` : '✓ rozliczony'}
+                  {b.settled ? '✓ rozliczony' : b.net > 0 ? `▲ należy mu się ${formatPLN(Math.abs(b.net))}` : `▼ powinien oddać ${formatPLN(Math.abs(b.net))}`}
                 </Text>
               </View>
             </View>
@@ -225,17 +245,23 @@ export default function TripScreen({ navigation, route }) {
         {transactions.length === 0
           ? <View style={styles.settledBox}><Text style={styles.settledText}>✅ Wszyscy są rozliczeni!</Text></View>
           : transactions.map((tx, i) => (
-            <View key={i} style={styles.txRow}>
-              <Text style={styles.txFrom}>{tx.from}</Text>
-              <View style={{ alignItems: 'center', marginHorizontal: 8 }}>
-                <Text style={styles.txAmount}>{formatPLN(tx.amount)}</Text>
-                <Text style={styles.txArrow}>→</Text>
+            <View key={i} style={styles.txCard}>
+              <View style={styles.txRow}>
+                <Text style={styles.txFrom}>{tx.from}</Text>
+                <View style={{ alignItems: 'center', marginHorizontal: 8 }}>
+                  <Text style={styles.txAmount}>{formatPLN(tx.amount)}</Text>
+                  <Text style={styles.txArrow}>→</Text>
+                </View>
+                <Text style={styles.txTo}>{tx.to}</Text>
               </View>
-              <Text style={styles.txTo}>{tx.to}</Text>
+              <TouchableOpacity style={[styles.doneBtn, busy && { opacity: 0.5 }]} onPress={() => realize(tx)} disabled={busy} activeOpacity={0.8}>
+                <Text style={styles.doneBtnText}>✓ Zrealizowane</Text>
+              </TouchableOpacity>
             </View>
           ))}
+        <Text style={styles.tolHint}>Różnice do {SETTLE_TOLERANCE} zł uznajemy za rozliczone. „Zrealizowane” zapisuje przelew w historii z dzisiejszą datą.</Text>
 
-        <TouchableOpacity style={styles.addPayBtn} onPress={openPayModal}>
+        <TouchableOpacity style={styles.addPayBtn} onPress={() => openPayModal(null)}>
           <Text style={styles.addPayBtnText}>+ Zarejestruj płatność</Text>
         </TouchableOpacity>
 
@@ -243,22 +269,31 @@ export default function TripScreen({ navigation, route }) {
           <>
             <Text style={styles.summaryHeader}>Historia płatności</Text>
             {payments.map((p) => (
-              <TouchableOpacity key={p.id} style={styles.payRow} onLongPress={() => handleDeletePayment(p)} activeOpacity={0.75}>
+              <TouchableOpacity key={p.id} style={styles.payRow} onPress={() => openPayModal(p)} activeOpacity={0.75}>
                 <View style={styles.payLeft}>
-                  <Text style={styles.payNames}>{unitNameOfTraveler[p.from_traveler] || p.from_name} → {unitNameOfTraveler[p.to_traveler] || p.to_name}</Text>
+                  <Text style={styles.payNames}>{p.from_name} → {p.to_name}{p.pair_name ? `  (za parę: ${p.pair_name})` : ''}</Text>
                   <Text style={styles.payDate}>{formatDate(p.date)}{p.note ? `  ·  ${p.note}` : ''}</Text>
                 </View>
                 <Text style={styles.payAmount}>{formatPLN(p.amount)}</Text>
+                <Text style={styles.payEdit}>✏️</Text>
               </TouchableOpacity>
             ))}
-            <Text style={styles.payHint}>Przytrzymaj płatność, aby ją usunąć</Text>
+            <Text style={styles.payHint}>Dotknij płatności, aby ją edytować lub usunąć</Text>
           </>
         )}
       </ScrollView>
     );
   };
 
-  const unitOptions = units.map((u) => ({ label: u.name, value: u.key }));
+  const travelerOptions = travelers.map((t) => ({ label: t.name, value: t.id }));
+  const pairOptions = pairs.map((p) => ({ label: p.name, value: p.id }));
+
+  const Chip = ({ label, on, onPress, color }) => (
+    <TouchableOpacity style={[styles.fChip, on && styles.fChipActive, on && color ? { borderColor: color } : null]} onPress={onPress} activeOpacity={0.8}>
+      {color ? <View style={[styles.fDot, { backgroundColor: color }]} /> : null}
+      <Text style={[styles.fChipText, on && styles.fChipTextActive]}>{label}</Text>
+    </TouchableOpacity>
+  );
 
   return (
     <View style={styles.container}>
@@ -281,33 +316,85 @@ export default function TripScreen({ navigation, route }) {
         </TouchableOpacity>
       )}
 
+      {/* ── Filtry ── */}
+      <Modal visible={showFilters} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setShowFilters(false)}>
+        <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={() => setShowFilters(false)}>
+          <View style={[styles.modalSheet, { maxHeight: '80%' }]} onStartShouldSetResponder={() => true}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Filtry</Text>
+            <ScrollView>
+              <Text style={styles.modalLabel}>Kategoria</Text>
+              <View style={styles.fWrap}>
+                {categories.map((c) => <Chip key={c.id} label={c.name} color={c.color} on={fCats.includes(c.id)} onPress={() => toggleIn(fCats, setFCats, c.id)} />)}
+                {hasNoCategory ? <Chip label="Bez kategorii" on={fCats.includes(NO_CATEGORY)} onPress={() => toggleIn(fCats, setFCats, NO_CATEGORY)} /> : null}
+              </View>
+              <Text style={styles.modalLabel}>Kto zapłacił</Text>
+              <View style={styles.fWrap}>
+                {travelers.map((t) => <Chip key={t.id} label={t.name} on={fPeople.includes(t.id)} onPress={() => toggleIn(fPeople, setFPeople, t.id)} />)}
+              </View>
+              <Text style={styles.modalLabel}>Metoda płatności</Text>
+              <View style={styles.fWrap}>
+                {methodList.map((m) => <Chip key={m} label={m} on={fMethods.includes(m)} onPress={() => toggleIn(fMethods, setFMethods, m)} />)}
+              </View>
+            </ScrollView>
+            <View style={styles.fFooter}>
+              <TouchableOpacity style={styles.fClear} onPress={clearFilters}><Text style={styles.fClearText}>Wyczyść</Text></TouchableOpacity>
+              <TouchableOpacity style={styles.fShow} onPress={() => setShowFilters(false)}><Text style={styles.fShowText}>Pokaż ({expenses.length})</Text></TouchableOpacity>
+            </View>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
+      {/* ── Płatność (nowa / edycja) ── */}
       <Modal visible={showPayModal} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setShowPayModal(false)}>
         <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={() => setShowPayModal(false)}>
-          <View style={styles.modalSheet} onStartShouldSetResponder={() => true}>
+          <View style={[styles.modalSheet, { maxHeight: '90%' }]} onStartShouldSetResponder={() => true}>
             <View style={styles.modalHandle} />
-            <Text style={styles.modalTitle}>Zarejestruj płatność</Text>
+            <Text style={styles.modalTitle}>{editPayId ? 'Edytuj płatność' : 'Zarejestruj płatność'}</Text>
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={styles.modalLabel}>Kto płaci</Text>
+              <ModalPicker value={payFrom} options={travelerOptions} onChange={setPayFrom} placeholder="Wybierz..." title="Kto płaci" />
 
-            <Text style={styles.modalLabel}>Kto płaci</Text>
-            <ModalPicker value={payFrom} options={unitOptions} onChange={setPayFrom} placeholder="Wybierz..." title="Kto płaci" />
+              <Text style={styles.modalLabel}>Komu</Text>
+              <ModalPicker value={payTo} options={travelerOptions} onChange={setPayTo} placeholder="Wybierz..." title="Komu" />
 
-            <Text style={styles.modalLabel}>Komu</Text>
-            <ModalPicker value={payTo} options={unitOptions} onChange={setPayTo} placeholder="Wybierz..." title="Komu" />
+              <Text style={styles.modalLabel}>Kwota (PLN)</Text>
+              <TextInput style={styles.modalInput} placeholder="0.00" placeholderTextColor={COLORS.textSecondary} value={payAmount} onChangeText={setPayAmount} keyboardType="decimal-pad" />
 
-            <Text style={styles.modalLabel}>Kwota (PLN)</Text>
-            <TextInput style={styles.modalInput} placeholder="0.00" placeholderTextColor={COLORS.textSecondary} value={payAmount} onChangeText={setPayAmount} keyboardType="decimal-pad" />
+              <Text style={styles.modalLabel}>Data</Text>
+              <TouchableOpacity style={styles.modalInput} onPress={() => setShowPayDate(true)}>
+                <Text style={{ color: COLORS.text, fontSize: 15 }}>{formatDate(payDate)}</Text>
+              </TouchableOpacity>
+              {showPayDate && <DateTimePicker value={parseDate(payDate)} mode="date" display="default" onChange={(_, d) => { setShowPayDate(false); if (d) setPayDate(toDateStr(d)); }} />}
 
-            <Text style={styles.modalLabel}>Data</Text>
-            <TouchableOpacity style={styles.modalInput} onPress={() => setShowPayDate(true)}>
-              <Text style={{ color: COLORS.text, fontSize: 15 }}>{formatDate(payDate)}</Text>
-            </TouchableOpacity>
-            {showPayDate && <DateTimePicker value={parseDate(payDate)} mode="date" display="default" onChange={(_, d) => { setShowPayDate(false); if (d) setPayDate(toDateStr(d)); }} />}
+              {pairs.length > 0 && (
+                <View style={styles.pairPayRow}>
+                  <View style={{ flex: 1, paddingRight: 10 }}>
+                    <Text style={styles.pairPayLabel}>Płatność za parę</Text>
+                    <Text style={styles.pairPayHint}>Rozlicza po połowie obie osoby z pary</Text>
+                  </View>
+                  <Switch value={payForPair} onValueChange={setPayForPair} trackColor={{ false: COLORS.border, true: COLORS.primary }} thumbColor={COLORS.white} />
+                </View>
+              )}
+              {payForPair && pairs.length > 0 && (
+                <>
+                  <Text style={styles.modalLabel}>Która para</Text>
+                  <ModalPicker value={payPairId} options={pairOptions} onChange={setPayPairId} placeholder="Wybierz parę..." title="Para" />
+                </>
+              )}
 
-            <Text style={styles.modalLabel}>Notatka (opcjonalnie)</Text>
-            <TextInput style={styles.modalInput} placeholder="np. zwrot za hotel" placeholderTextColor={COLORS.textSecondary} value={payNote} onChangeText={setPayNote} />
+              <Text style={styles.modalLabel}>Notatka (opcjonalnie)</Text>
+              <TextInput style={styles.modalInput} placeholder="np. zwrot za hotel" placeholderTextColor={COLORS.textSecondary} value={payNote} onChangeText={setPayNote} />
+            </ScrollView>
 
             <TouchableOpacity style={styles.modalSaveBtn} onPress={handleSavePayment}>
-              <Text style={styles.modalSaveBtnText}>Zapisz płatność</Text>
+              <Text style={styles.modalSaveBtnText}>{editPayId ? 'Zapisz zmiany' : 'Zapisz płatność'}</Text>
             </TouchableOpacity>
+            {editPayId ? (
+              <TouchableOpacity style={styles.modalDeleteBtn} onPress={handleDeletePayment}>
+                <Text style={styles.modalDeleteText}>Usuń płatność</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         </TouchableOpacity>
       </Modal>
@@ -322,13 +409,12 @@ const styles = StyleSheet.create({
   tabBtnActive: { borderBottomWidth: 2, borderBottomColor: COLORS.primary },
   tabText: { color: COLORS.textSecondary, fontSize: 14, fontWeight: '600' },
   tabTextActive: { color: COLORS.primary },
-  filterBar: { maxHeight: 48, backgroundColor: COLORS.surface, borderBottomWidth: 1, borderBottomColor: COLORS.border },
-  filterContent: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, gap: 8 },
-  chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: COLORS.surfaceVariant, borderWidth: 1, borderColor: COLORS.border },
-  chipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  chipText: { color: COLORS.textSecondary, fontSize: 13, fontWeight: '500' },
-  chipTextActive: { color: COLORS.white },
-  totalBar: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 10, backgroundColor: COLORS.surfaceVariant, borderBottomWidth: 1, borderBottomColor: COLORS.border },
+  filterRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, backgroundColor: COLORS.surface, borderBottomWidth: 1, borderBottomColor: COLORS.border },
+  filterBtn: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, backgroundColor: COLORS.surfaceVariant, borderWidth: 1, borderColor: COLORS.border },
+  filterBtnActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  filterBtnText: { color: COLORS.textSecondary, fontSize: 14, fontWeight: '600' },
+  filterBtnTextActive: { color: COLORS.white },
+  clearText: { color: COLORS.primary, fontSize: 13, fontWeight: '600', marginLeft: 12 },
   totalLabel: { color: COLORS.textSecondary, fontSize: 13 },
   totalAmount: { color: COLORS.primary, fontSize: 15, fontWeight: '700' },
   expList: { padding: 12, paddingBottom: 90 },
@@ -356,16 +442,19 @@ const styles = StyleSheet.create({
   summaryValue: { color: COLORS.text, fontSize: 15, fontWeight: '700' },
   balanceRow: { backgroundColor: COLORS.surface, borderRadius: 12, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: COLORS.border },
   balanceName: { color: COLORS.text, fontSize: 15, fontWeight: '600' },
-  balanceMembers: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
   balanceSub: { color: COLORS.textSecondary, fontSize: 12, marginBottom: 2 },
   balanceNet: { fontSize: 13, fontWeight: '700', marginTop: 4 },
   settledBox: { backgroundColor: COLORS.surfaceVariant, borderRadius: 12, padding: 20, alignItems: 'center' },
   settledText: { color: COLORS.success, fontSize: 16, fontWeight: '700' },
-  txRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface, borderRadius: 12, padding: 16, marginBottom: 10, borderWidth: 1, borderColor: COLORS.border },
+  txCard: { backgroundColor: COLORS.surface, borderRadius: 12, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: COLORS.border },
+  txRow: { flexDirection: 'row', alignItems: 'center' },
   txFrom: { flex: 1, color: COLORS.error, fontSize: 15, fontWeight: '600' },
-  txAmount: { color: COLORS.text, fontSize: 13, fontWeight: '700' },
+  txAmount: { color: COLORS.text, fontSize: 15, fontWeight: '700' },
   txArrow: { color: COLORS.textSecondary, fontSize: 18 },
   txTo: { flex: 1, color: COLORS.success, fontSize: 15, fontWeight: '600', textAlign: 'right' },
+  doneBtn: { marginTop: 12, backgroundColor: '#12352f', borderWidth: 1, borderColor: COLORS.secondary, borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
+  doneBtnText: { color: COLORS.secondary, fontWeight: '700', fontSize: 14 },
+  tolHint: { color: COLORS.textSecondary, fontSize: 11, marginTop: 2, marginBottom: 4 },
   addPayBtn: { backgroundColor: COLORS.surfaceVariant, borderRadius: 12, borderWidth: 1, borderColor: COLORS.primary, padding: 14, alignItems: 'center', marginTop: 16 },
   addPayBtnText: { color: COLORS.primary, fontWeight: '700', fontSize: 15 },
   payRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface, borderRadius: 12, padding: 14, marginBottom: 8, borderWidth: 1, borderColor: COLORS.border },
@@ -373,15 +462,32 @@ const styles = StyleSheet.create({
   payNames: { color: COLORS.text, fontSize: 14, fontWeight: '600' },
   payDate: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
   payAmount: { color: COLORS.secondary, fontSize: 15, fontWeight: '700' },
+  payEdit: { fontSize: 14, marginLeft: 10 },
   payHint: { color: COLORS.textSecondary, fontSize: 11, textAlign: 'center', marginTop: 8 },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: COLORS.primary, alignItems: 'center', justifyContent: 'center', elevation: 8 },
   fabIcon: { color: COLORS.white, fontSize: 32, lineHeight: 36 },
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
-  modalSheet: { backgroundColor: COLORS.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20, paddingBottom: 40 },
+  modalSheet: { backgroundColor: COLORS.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20, paddingBottom: 30 },
   modalHandle: { width: 38, height: 4, backgroundColor: COLORS.border, borderRadius: 2, alignSelf: 'center', marginBottom: 16 },
-  modalTitle: { color: COLORS.text, fontSize: 18, fontWeight: '700', textAlign: 'center', marginBottom: 16 },
+  modalTitle: { color: COLORS.text, fontSize: 18, fontWeight: '700', textAlign: 'center', marginBottom: 8 },
   modalLabel: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary, textTransform: 'uppercase', letterSpacing: 0.7, marginTop: 14, marginBottom: 6 },
   modalInput: { backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, color: COLORS.text, fontSize: 15, paddingHorizontal: 14, paddingVertical: 13 },
-  modalSaveBtn: { backgroundColor: COLORS.primary, borderRadius: 12, padding: 15, alignItems: 'center', marginTop: 20 },
+  modalSaveBtn: { backgroundColor: COLORS.primary, borderRadius: 12, padding: 15, alignItems: 'center', marginTop: 16 },
   modalSaveBtnText: { color: COLORS.white, fontWeight: '700', fontSize: 16 },
+  modalDeleteBtn: { borderRadius: 12, padding: 13, alignItems: 'center', marginTop: 8, borderWidth: 1, borderColor: COLORS.error },
+  modalDeleteText: { color: COLORS.error, fontWeight: '700', fontSize: 15 },
+  pairPayRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, padding: 14, marginTop: 14 },
+  pairPayLabel: { color: COLORS.text, fontSize: 15, fontWeight: '500' },
+  pairPayHint: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
+  fWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  fChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
+  fChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  fChipText: { color: COLORS.textSecondary, fontSize: 14, fontWeight: '500' },
+  fChipTextActive: { color: COLORS.white, fontWeight: '700' },
+  fDot: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
+  fFooter: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  fClear: { flex: 1, paddingVertical: 14, borderRadius: 12, alignItems: 'center', backgroundColor: COLORS.surfaceVariant, borderWidth: 1, borderColor: COLORS.border },
+  fClearText: { color: COLORS.text, fontWeight: '600', fontSize: 15 },
+  fShow: { flex: 2, paddingVertical: 14, borderRadius: 12, alignItems: 'center', backgroundColor: COLORS.primary },
+  fShowText: { color: COLORS.white, fontWeight: '700', fontSize: 15 },
 });

@@ -145,6 +145,10 @@ export const insertTraveler = async (tripId, name, weight = 1) => {
   const r = await db.runAsync('INSERT INTO travelers (trip_id,name,weight) VALUES (?,?,?)', [tripId, name, weight]);
   return r.lastInsertRowId;
 };
+export const updateTraveler = async (id, name, weight = 1) => {
+  const db = await getDB();
+  await db.runAsync('UPDATE travelers SET name=?, weight=? WHERE id=?', [name, weight, id]);
+};
 export const deleteTraveler = async (id) => { const db = await getDB(); await db.runAsync('DELETE FROM travelers WHERE id=?', [id]); };
 
 // ─── PAIRS ───────────────────────────────────────────────────────────────────
@@ -218,14 +222,22 @@ export const getExpensesForSettlement = async (tripId) => {
 // ─── PAYMENTS ────────────────────────────────────────────────────────────────
 export const getPayments = async (tripId) => {
   const db = await getDB();
-  return db.getAllAsync(`SELECT p.*, f.name AS from_name, t.name AS to_name FROM payments p
-    JOIN travelers f ON p.from_traveler=f.id JOIN travelers t ON p.to_traveler=t.id
+  return db.getAllAsync(`SELECT p.*, f.name AS from_name, t.name AS to_name, pr.name AS pair_name
+    FROM payments p
+    JOIN travelers f ON p.from_traveler=f.id
+    JOIN travelers t ON p.to_traveler=t.id
+    LEFT JOIN pairs pr ON p.on_behalf_pair=pr.id
     WHERE p.trip_id=? ORDER BY p.date DESC, p.id DESC`, [tripId]);
 };
 export const insertPayment = async (p) => {
   const db = await getDB();
-  await db.runAsync('INSERT INTO payments (trip_id,from_traveler,to_traveler,amount,date,note) VALUES (?,?,?,?,?,?)',
-    [p.trip_id, p.from_traveler, p.to_traveler, p.amount, p.date, p.note || '']);
+  await db.runAsync('INSERT INTO payments (trip_id,from_traveler,to_traveler,amount,date,note,on_behalf_pair) VALUES (?,?,?,?,?,?,?)',
+    [p.trip_id, p.from_traveler, p.to_traveler, p.amount, p.date, p.note || '', p.on_behalf_pair || null]);
+};
+export const updatePayment = async (p) => {
+  const db = await getDB();
+  await db.runAsync('UPDATE payments SET from_traveler=?, to_traveler=?, amount=?, date=?, note=?, on_behalf_pair=? WHERE id=?',
+    [p.from_traveler, p.to_traveler, p.amount, p.date, p.note || '', p.on_behalf_pair || null, p.id]);
 };
 export const deletePayment = async (id) => { const db = await getDB(); await db.runAsync('DELETE FROM payments WHERE id=?', [id]); };
 

@@ -39,7 +39,12 @@ export const fetchExchangeRate = async (currency, date) => {
   return null;
 };
 
-export const formatPLN = (amount) => `${parseFloat(amount || 0).toFixed(2)} zł`;
+// Kwoty w PLN pokazujemy zaokrąglone do pełnych złotych, z odstępem tysięcy (np. 12 345 zł)
+export const formatPLN = (amount) => {
+  const n = Math.round(parseFloat(amount || 0));
+  const sign = n < 0 ? '−' : '';
+  return `${sign}${String(Math.abs(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} zł`;
+};
 export const formatAmount = (amount, currency) => `${parseFloat(amount || 0).toFixed(2)} ${currency}`;
 export const formatDate = (dateStr) => {
   if (!dateStr) return '';

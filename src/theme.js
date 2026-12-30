@@ -9,10 +9,9 @@ export const PAYMENT_METHODS = ['Gotówka','Revolut','Karta','BLIK','Przelew','I
 export const CURRENCIES = ['PLN','EUR','USD','GBP','CZK','NOK','SEK','DKK','CHF','HUF','ISK','HRK','RON'];
 export const TABLE_B_CURRENCIES = ['ISK'];
 export const DEFAULT_CATEGORIES = [
-  {name:'Nocleg',color:'#7C6AF5'},{name:'Transport',color:'#2196F3'},
-  {name:'Paliwo',color:'#FF9800'},{name:'Jedzenie',color:'#4CAF50'},
-  {name:'Zakupy',color:'#E91E63'},{name:'Atrakcje',color:'#03DAC6'},
-  {name:'Zdrowie',color:'#F44336'},{name:'Inne',color:'#757575'},
+  {name:'Loty',color:'#2196F3'},{name:'Jedzenie',color:'#4CAF50'},
+  {name:'Atrakcje',color:'#03DAC6'},{name:'Nocleg',color:'#7C6AF5'},
+  {name:'Inne',color:'#757575'},
 ];
 export const CATEGORY_PALETTE = [
   '#7C6AF5','#03DAC6','#FFA726','#E05555','#4CAF50','#2196F3',

@@ -11,7 +11,7 @@ import {
   insertExpense, updateExpense, getTripById, getPairs,
 } from '../database/db';
 import { fetchExchangeRate, formatDate, todayStr, toDateStr, parseDate, toNum } from '../utils/currency';
-import { buildUnits } from '../utils/settlement';
+import { buildSplitRows } from '../utils/split';
 import ModalPicker from '../components/ModalPicker';
 import Header from '../components/Header';
 
@@ -38,7 +38,7 @@ export default function AddExpenseScreen({ navigation, route }) {
 
   const [isShared, setIsShared] = useState(true);
   const [includeInSplit, setIncludeInSplit] = useState(true);
-  const [selUnits, setSelUnits] = useState([]);
+  const [selTravelers, setSelTravelers] = useState([]); // zaznaczone osoby (para = obie osoby zaznaczone)
   const [splitCustom, setSplitCustom] = useState(false);
   const [customAmounts, setCustomAmounts] = useState({});
 
@@ -56,7 +56,8 @@ export default function AddExpenseScreen({ navigation, route }) {
   dateRef.current = date;
   const skipFirstFetch = useRef(!!expenseId);
 
-  const units = useMemo(() => buildUnits(travelers, pairs), [travelers, pairs]);
+  // wiersze podziału kwotami: para z obiema zaznaczonymi osobami = 1 wiersz, reszta po osobie
+  const rows = useMemo(() => buildSplitRows(travelers, pairs, selTravelers), [travelers, pairs, selTravelers]);
 
   useEffect(() => {
     const init = async () => {
@@ -92,16 +93,13 @@ export default function AddExpenseScreen({ navigation, route }) {
     setIsShared(exp.is_shared === 1); setIncludeInSplit(exp.include_in_split !== 0);
     setComment(exp.comment || '');
 
-    const us = buildUnits(tvl, prs);
-    const shareIds = new Set(shares.map((s) => s.traveler_id));
-    const sel = us.filter((u) => u.memberIds.some((id) => shareIds.has(id))).map((u) => u.key);
-    setSelUnits(sel);
-    if (shares.some((s) => s.custom_amount != null)) {
+    const ids = shares.map((s2) => s2.traveler_id);
+    setSelTravelers(ids);
+    if (shares.some((s2) => s2.custom_amount != null)) {
       const ca = {};
-      us.forEach((u) => {
-        if (!sel.includes(u.key)) return;
-        const sum = shares.filter((s) => u.memberIds.includes(s.traveler_id)).reduce((a, s) => a + (parseFloat(s.custom_amount) || 0), 0);
-        ca[u.key] = String(Math.round(sum * 100) / 100);
+      buildSplitRows(tvl, prs, ids).forEach((r) => {
+        const sum = shares.filter((s2) => r.memberIds.includes(s2.traveler_id)).reduce((acc, s2) => acc + (parseFloat(s2.custom_amount) || 0), 0);
+        ca[r.key] = String(Math.round(sum * 100) / 100);
       });
       setCustomAmounts(ca);
       setSplitCustom(true);
@@ -143,16 +141,20 @@ export default function AddExpenseScreen({ navigation, route }) {
     if (n > 0 && p > 0) { const r = p / n; setRate(r); setManualRate(r.toFixed(4)); }
   };
 
-  const toggleUnit = (key) => setSelUnits((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  const toggleTraveler = (id) => setSelTravelers((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const pairSelected = (p) => selTravelers.includes(p.traveler1_id) && selTravelers.includes(p.traveler2_id);
+  const togglePair = (p) => setSelTravelers((prev) => {
+    if (prev.includes(p.traveler1_id) && prev.includes(p.traveler2_id)) return prev.filter((x) => x !== p.traveler1_id && x !== p.traveler2_id);
+    return [...new Set([...prev, p.traveler1_id, p.traveler2_id])];
+  });
 
-  const selectedUnits = units.filter((u) => selUnits.includes(u.key));
   const plnTotal = toNum(amountPLN) || 0;
-  const customTotal = selectedUnits.reduce((s, u) => s + (toNum(customAmounts[u.key]) || 0), 0);
+  const customTotal = rows.reduce((s, u) => s + (toNum(customAmounts[u.key]) || 0), 0);
   const customOk = Math.abs(customTotal - plnTotal) < 0.01;
 
   const buildShares = () => {
     const shares = [];
-    selectedUnits.forEach((u) => {
+    rows.forEach((u) => {
       if (splitCustom) {
         const amt = toNum(customAmounts[u.key]) || 0;
         const per = amt / u.memberIds.length;
@@ -171,7 +173,7 @@ export default function AddExpenseScreen({ navigation, route }) {
     if (isNaN(amtNum) || amtNum <= 0) { Alert.alert('Błąd', 'Wpisz kwotę'); return; }
     const plnNum = toNum(amountPLN);
     if (isNaN(plnNum) || plnNum <= 0) { Alert.alert('Błąd', 'Kwota w PLN jest nieprawidłowa (sprawdź kurs)'); return; }
-    if (!isShared && selectedUnits.length === 0) { Alert.alert('Błąd', 'Wybierz, kogo dotyczy wydatek'); return; }
+    if (!isShared && selTravelers.length === 0) { Alert.alert('Błąd', 'Wybierz, kogo dotyczy wydatek'); return; }
     if (!isShared && splitCustom && !customOk) {
       Alert.alert('Suma kwot się nie zgadza', `Wpisane kwoty dają ${customTotal.toFixed(2)} PLN, a wydatek to ${plnTotal.toFixed(2)} PLN.`);
       return;
@@ -275,26 +277,40 @@ export default function AddExpenseScreen({ navigation, route }) {
             <Text style={styles.switchLabel}>Wspólny (cała grupa)</Text>
             <Text style={styles.switchHint}>{isShared ? 'Równo na wszystkie osoby' : 'Tylko wybrani'}</Text>
           </View>
-          <Switch value={isShared} onValueChange={(v) => { setIsShared(v); if (v) { setSelUnits([]); setSplitCustom(false); } }}
+          <Switch value={isShared} onValueChange={(v) => { setIsShared(v); if (v) { setSelTravelers([]); setSplitCustom(false); } }}
             trackColor={{ false: COLORS.border, true: COLORS.primary }} thumbColor={COLORS.white} />
         </View>
 
         {!isShared && (
           <View style={styles.sharesBox}>
-            <Text style={styles.labelSm}>Kogo dotyczy:</Text>
+            <Text style={styles.labelSm}>Osoby:</Text>
             <View style={styles.tilesWrap}>
-              {units.map((u) => {
-                const sel = selUnits.includes(u.key);
-                const icon = u.isPair ? '👫' : (u.size > 1 ? '👥' : '👤');
+              {travelers.map((t) => {
+                const sel = selTravelers.includes(t.id);
                 return (
-                  <TouchableOpacity key={u.key} style={[styles.tile, sel && styles.tileActive]} onPress={() => toggleUnit(u.key)}>
-                    <Text style={[styles.tileText, sel && styles.tileTextActive]}>{sel ? '✓ ' : ''}{icon} {u.name}</Text>
+                  <TouchableOpacity key={t.id} style={[styles.tile, sel && styles.tileActive]} onPress={() => toggleTraveler(t.id)}>
+                    <Text style={[styles.tileText, sel && styles.tileTextActive]}>{sel ? '✓ ' : ''}{(t.weight || 1) > 1 ? '👥' : '👤'} {t.name}</Text>
                   </TouchableOpacity>
                 );
               })}
             </View>
+            {pairs.length > 0 && (
+              <>
+                <Text style={[styles.labelSm, { marginTop: 12 }]}>Pary (zaznacza obie osoby):</Text>
+                <View style={styles.tilesWrap}>
+                  {pairs.map((p) => {
+                    const sel = pairSelected(p);
+                    return (
+                      <TouchableOpacity key={p.id} style={[styles.tile, sel && styles.tileActive]} onPress={() => togglePair(p)}>
+                        <Text style={[styles.tileText, sel && styles.tileTextActive]}>{sel ? '✓ ' : ''}👫 {p.name}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            )}
 
-            {selectedUnits.length > 0 && (
+            {rows.length > 0 && (
               <>
                 <TouchableOpacity style={styles.expandBtn} onPress={() => setSplitCustom((v) => !v)}>
                   <Text style={styles.expandBtnText}>{splitCustom ? '▲ Ukryj podział kwotami' : '▼ Podziel konkretnymi kwotami (np. restauracja)'}</Text>
@@ -302,12 +318,12 @@ export default function AddExpenseScreen({ navigation, route }) {
 
                 {splitCustom && (
                   <View style={{ marginTop: 6 }}>
-                    {selectedUnits.map((u) => {
+                    {rows.map((u) => {
                       const amt = toNum(customAmounts[u.key]) || 0;
                       return (
                         <View key={u.key} style={styles.customRow}>
                           <View style={{ flex: 1 }}>
-                            <Text style={styles.customName}>{u.isPair ? '👫' : (u.size > 1 ? '👥' : '👤')} {u.name}</Text>
+                            <Text style={styles.customName}>{u.isPair ? '👫' : ((u.size || 1) > 1 ? '👥' : '👤')} {u.name}</Text>
                             {u.memberIds.length > 1 ? <Text style={styles.customSub}>po {(amt / u.memberIds.length).toFixed(2)} PLN na osobę</Text> : null}
                           </View>
                           <TextInput style={styles.customInput} placeholder="0.00" placeholderTextColor={COLORS.textSecondary}

@@ -3,7 +3,7 @@
     "name": "Travel Expenses",
     "slug": "travelapp",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "dark",
     "newArchEnabled": true,
     "runtimeVersion": {

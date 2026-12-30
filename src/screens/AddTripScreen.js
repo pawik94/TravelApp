@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, TextInput, ScrollView, TouchableOpacity, StyleSheet, Alert, KeyboardAvoidingView, Platform, Modal, Switch } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { COLORS, CURRENCIES } from '../theme';
-import { getTripById, getTravelers, insertTrip, updateTrip, insertTraveler, deleteTraveler, getPairs, insertPair, deletePair } from '../database/db';
+import { getTripById, getTravelers, insertTrip, updateTrip, insertTraveler, updateTraveler, deleteTraveler, getPairs, insertPair, deletePair } from '../database/db';
 import { formatDate, toDateStr, parseDate } from '../utils/currency';
 import Header from '../components/Header';
 import ModalPicker from '../components/ModalPicker';
@@ -41,6 +41,7 @@ export default function AddTripScreen({ navigation, route }) {
   const [pairT1, setPairT1] = useState(null);
   const [pairT2, setPairT2] = useState(null);
   const [pairName, setPairName] = useState('');
+  const [editT, setEditT] = useState(null); // edytowany uczestnik: { id, name, weight }
 
   useEffect(() => { if (editId) loadTrip(); }, [editId]);
 
@@ -93,6 +94,25 @@ export default function AddTripScreen({ navigation, route }) {
     } else {
       setTravelers((prev) => [...prev, { id: -Date.now(), name: n, weight }]);
     }
+  };
+
+  const inPair = (id) => pairs.some((p) => p.traveler1_id === id || p.traveler2_id === id);
+
+  const saveTraveler = async () => {
+    const n = editT.name.trim();
+    if (!n) { Alert.alert('Błąd', 'Wpisz imię lub nazwę'); return; }
+    if (editT.weight === 2 && inPair(editT.id)) {
+      Alert.alert('Nie można', 'Osoba z pary nie może liczyć się jako 2 osoby. Najpierw usuń parę.');
+      return;
+    }
+    if (editId && editT.id > 0) await updateTraveler(editT.id, n, editT.weight);
+    setTravelers((prev) => prev.map((t) => (t.id === editT.id ? { ...t, name: n, weight: editT.weight } : t)));
+    setPairs((prev) => prev.map((p) => ({
+      ...p,
+      name1: p.traveler1_id === editT.id ? n : p.name1,
+      name2: p.traveler2_id === editT.id ? n : p.name2,
+    })));
+    setEditT(null);
   };
 
   const removeTraveler = async (t) => {
@@ -185,10 +205,11 @@ export default function AddTripScreen({ navigation, route }) {
 
         <Text style={styles.section}>Uczestnicy</Text>
         {travelers.map((t) => (
-          <View key={t.id} style={styles.travelerRow}>
+          <TouchableOpacity key={t.id} style={styles.travelerRow} onPress={() => setEditT({ id: t.id, name: t.name, weight: t.weight || 1 })} activeOpacity={0.7}>
             <Text style={styles.travelerName}>{(t.weight || 1) > 1 ? '👥' : '👤'} {t.name}{(t.weight || 1) > 1 ? '  (liczy się jako 2 osoby)' : ''}</Text>
+            <Text style={styles.editIcon}>✏️</Text>
             <TouchableOpacity onPress={() => removeTraveler(t)} hitSlop={12}><Text style={styles.removeBtn}>✕</Text></TouchableOpacity>
-          </View>
+          </TouchableOpacity>
         ))}
         <View style={styles.addRow}>
           <TextInput style={[styles.input, { flex: 1, marginBottom: 0 }]} placeholder="Imię lub nazwa (np. Ania i Tomek)" placeholderTextColor={COLORS.textSecondary} value={newTraveler} onChangeText={setNewTraveler} onSubmitEditing={addTraveler} returnKeyType="done" />
@@ -205,7 +226,7 @@ export default function AddTripScreen({ navigation, route }) {
         {travelers.length >= 2 && (
           <>
             <Text style={styles.section}>Pary</Text>
-            <Text style={styles.hint}>Para jest w rozliczeniach jedną pozycją — nie widać, kto z kim rozlicza się wewnątrz pary.</Text>
+            <Text style={styles.hint}>Pary ułatwiają dzielenie rachunków (np. w restauracji) i płatności za obie osoby naraz. W rozliczeniu każda osoba nadal jest osobno.</Text>
             {pairs.map((p) => (
               <View key={p.id} style={styles.pairRow}>
                 <Text style={styles.pairIcon}>👫</Text>
@@ -230,6 +251,27 @@ export default function AddTripScreen({ navigation, route }) {
       </ScrollView>
 
       <CountryPicker visible={showCountries} selected={countries} onChange={setCountries} onClose={() => setShowCountries(false)} />
+
+      <Modal visible={!!editT} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setEditT(null)}>
+        <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={() => setEditT(null)}>
+          <View style={styles.modalSheet} onStartShouldSetResponder={() => true}>
+            <View style={styles.modalHandle} />
+            <Text style={styles.modalTitle}>Edytuj uczestnika</Text>
+            <Text style={styles.modalLabel}>Imię lub nazwa</Text>
+            <TextInput style={styles.modalInput} value={editT ? editT.name : ''} onChangeText={(v) => setEditT((e) => ({ ...e, name: v }))} placeholder="np. Ania i Tomek" placeholderTextColor={COLORS.textSecondary} />
+            <View style={[styles.switchRow, { marginTop: 14 }]}>
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={styles.switchLabel}>Liczy się jako 2 osoby</Text>
+                <Text style={styles.switchHint}>Np. znajoma para jako jedno pole</Text>
+              </View>
+              <Switch value={!!editT && editT.weight === 2} onValueChange={(v) => setEditT((e) => ({ ...e, weight: v ? 2 : 1 }))} trackColor={{ false: COLORS.border, true: COLORS.primary }} thumbColor={COLORS.white} />
+            </View>
+            <TouchableOpacity style={styles.modalSaveBtn} onPress={saveTraveler}>
+              <Text style={styles.modalSaveBtnText}>Zapisz</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       <Modal visible={showPairModal} transparent animationType="slide" statusBarTranslucent onRequestClose={() => setShowPairModal(false)}>
         <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={() => setShowPairModal(false)}>
@@ -271,6 +313,7 @@ const styles = StyleSheet.create({
   travelerRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 },
   travelerName: { flex: 1, color: COLORS.text, fontSize: 15 },
   removeBtn: { color: COLORS.error, fontSize: 18, fontWeight: '700' },
+  editIcon: { fontSize: 16, marginRight: 16 },
   addRow: { flexDirection: 'row', gap: 8, marginBottom: 4 },
   addBtn: { backgroundColor: COLORS.primary, borderRadius: 10, paddingHorizontal: 18, justifyContent: 'center', alignItems: 'center' },
   addBtnText: { color: COLORS.white, fontWeight: '700', fontSize: 15 },
