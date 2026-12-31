@@ -4,14 +4,14 @@ import {
   Alert, ScrollView, Share, Modal, TextInput, Switch,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { COLORS, PAYMENT_METHODS } from '../theme';
+import { COLORS } from '../theme';
 import {
   getExpenses, deleteExpense, getTravelers, getCategories,
   getExpensesForSettlement, exportTripCSV,
-  getPayments, insertPayment, updatePayment, deletePayment, getPairs,
+  getPayments, insertPayment, updatePayment, deletePayment, getPairs, getPaymentMethods, getTripShares,
 } from '../database/db';
 import { formatPLN, formatAmount, formatDate, todayStr, toDateStr, parseDate, toNum } from '../utils/currency';
-import { calculateSettlement, SETTLE_TOLERANCE } from '../utils/settlement';
+import { calculateSettlement } from '../utils/settlement';
 import Header from '../components/Header';
 import ModalPicker from '../components/ModalPicker';
 
@@ -27,6 +27,8 @@ export default function TripScreen({ navigation, route }) {
   const [pairs, setPairs] = useState([]);
   const [settlement, setSettlement] = useState(null);
   const [payments, setPayments] = useState([]);
+  const [methods, setMethods] = useState([]);
+  const [sharesByExp, setSharesByExp] = useState({});
   const [busy, setBusy] = useState(false);
 
   // Filtry (puste = bez ograniczeń)
@@ -48,10 +50,13 @@ export default function TripScreen({ navigation, route }) {
   const [showPayDate, setShowPayDate] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [tvl, cats, pymnts, prs, exps, settleExps] = await Promise.all([
+    const [tvl, cats, pymnts, prs, exps, settleExps, mths, shr] = await Promise.all([
       getTravelers(tripId), getCategories(tripId), getPayments(tripId), getPairs(tripId),
-      getExpenses(tripId), getExpensesForSettlement(tripId),
+      getExpenses(tripId), getExpensesForSettlement(tripId), getPaymentMethods(tripId), getTripShares(tripId),
     ]);
+    const sb = {};
+    shr.forEach((x) => { (sb[x.expense_id] = sb[x.expense_id] || []).push(x.traveler_id); });
+    setMethods(mths); setSharesByExp(sb);
     setTravelers(tvl); setCategories(cats); setPayments(pymnts); setPairs(prs); setAllExpenses(exps);
     setSettlement(tvl.length > 0 ? calculateSettlement(tvl, settleExps, pymnts, prs) : null);
   }, [tripId]);
@@ -66,9 +71,22 @@ export default function TripScreen({ navigation, route }) {
   const clearFilters = () => { setFCats([]); setFPeople([]); setFMethods([]); };
   const toggleIn = (arr, setArr, v) => setArr(arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
 
-  const methodList = [...PAYMENT_METHODS, ...allExpenses.map((e) => e.method).filter((m) => m && !PAYMENT_METHODS.includes(m))]
+  const methodNames = methods.map((m) => m.name);
+  const methodList = [...methodNames, ...allExpenses.map((e) => e.method).filter((m) => m && !methodNames.includes(m))]
     .filter((m, i, a) => a.indexOf(m) === i);
   const hasNoCategory = allExpenses.some((e) => e.category_id == null);
+
+  // Dla wydatku "tylko dla wybranych": para (jeśli obie osoby), albo imię; wspólne zostają "wspólny"
+  const whoLabel = (e) => {
+    const ids = new Set(sharesByExp[e.id] || []);
+    const used = new Set();
+    const parts = [];
+    pairs.forEach((p) => {
+      if (ids.has(p.traveler1_id) && ids.has(p.traveler2_id)) { parts.push(p.name); used.add(p.traveler1_id); used.add(p.traveler2_id); }
+    });
+    travelers.forEach((t) => { if (ids.has(t.id) && !used.has(t.id)) parts.push(t.name); });
+    return parts.join(', ') || 'wybrani';
+  };
 
   const handleExport = async () => {
     const csv = await exportTripCSV(tripId);
@@ -150,7 +168,7 @@ export default function TripScreen({ navigation, route }) {
         <Text style={styles.expAmountPLN}>{formatPLN(item.amount_pln)}</Text>
         {item.currency !== 'PLN' ? <Text style={styles.expAmountOrig}>{formatAmount(item.amount, item.currency)}</Text> : null}
         <View style={[styles.sharedBadge, { backgroundColor: item.is_shared ? COLORS.surfaceVariant : '#3a2a1a' }]}>
-          <Text style={[styles.sharedText, { color: item.is_shared ? COLORS.textSecondary : COLORS.warning }]}>{item.is_shared ? 'wspólny' : 'wybrani'}</Text>
+          <Text style={[styles.sharedText, { color: item.is_shared ? COLORS.textSecondary : COLORS.warning }]}>{item.is_shared ? 'wspólny' : whoLabel(item)}</Text>
         </View>
       </View>
     </TouchableOpacity>
@@ -190,7 +208,7 @@ export default function TripScreen({ navigation, route }) {
         <Text style={styles.summaryHeader}>Suma całkowita</Text>
         <Text style={styles.grandTotal}>{formatPLN(allExpenses.reduce((s, e) => s + e.amount_pln, 0))}</Text>
 
-        <Text style={styles.summaryHeader}>Koszty według osoby (z uwzględnieniem przelewów)</Text>
+        <Text style={styles.summaryHeader}>Koszty według osoby</Text>
         {balances.map((b) => {
           const adj = b.sent - b.received;
           return (
@@ -198,7 +216,7 @@ export default function TripScreen({ navigation, route }) {
               <View style={{ flex: 1 }}>
                 <Text style={styles.summaryName}>{b.weight > 1 ? '👥' : '👤'} {b.name}</Text>
                 <Text style={styles.costSub}>
-                  zapłacone wydatki {formatPLN(b.paid)}{Math.abs(adj) >= 0.5 ? `  ·  przelewy ${adj > 0 ? '+' : '−'}${formatPLN(Math.abs(adj))}` : ''}
+                  zapłacił {formatPLN(b.paid)}{Math.abs(adj) >= 0.5 ? `  ·  przelewy ${adj > 0 ? '+' : '−'}${formatPLN(Math.abs(adj))}` : ''}
                 </Text>
               </View>
               <Text style={styles.summaryValue}>{formatPLN(b.effective)}</Text>
@@ -231,7 +249,7 @@ export default function TripScreen({ navigation, route }) {
             <View key={b.id} style={styles.balanceRow}>
               <Text style={styles.balanceName}>{b.weight > 1 ? '👥' : '👤'} {b.name}{b.weight > 1 ? '  (2 os.)' : ''}</Text>
               <View style={{ marginTop: 4 }}>
-                <Text style={styles.balanceSub}>Zapłacił wydatki: {formatPLN(b.paid)}  ·  Powinien: {formatPLN(b.shouldPay)}</Text>
+                <Text style={styles.balanceSub}>Zapłacił: {formatPLN(b.paid)}  ·  Powinien: {formatPLN(b.shouldPay)}</Text>
                 {(b.sent > 0.5 || b.received > 0.5) ? <Text style={styles.balanceSub}>Przelewy: wysłał {formatPLN(b.sent)}  ·  otrzymał {formatPLN(b.received)}</Text> : null}
                 <Text style={[styles.balanceNet, { color }]}>
                   {b.settled ? '✓ rozliczony' : b.net > 0 ? `▲ należy mu się ${formatPLN(Math.abs(b.net))}` : `▼ powinien oddać ${formatPLN(Math.abs(b.net))}`}
@@ -259,7 +277,6 @@ export default function TripScreen({ navigation, route }) {
               </TouchableOpacity>
             </View>
           ))}
-        <Text style={styles.tolHint}>Różnice do {SETTLE_TOLERANCE} zł uznajemy za rozliczone. „Zrealizowane” zapisuje przelew w historii z dzisiejszą datą.</Text>
 
         <TouchableOpacity style={styles.addPayBtn} onPress={() => openPayModal(null)}>
           <Text style={styles.addPayBtnText}>+ Zarejestruj płatność</Text>
@@ -278,7 +295,6 @@ export default function TripScreen({ navigation, route }) {
                 <Text style={styles.payEdit}>✏️</Text>
               </TouchableOpacity>
             ))}
-            <Text style={styles.payHint}>Dotknij płatności, aby ją edytować lub usunąć</Text>
           </>
         )}
       </ScrollView>
@@ -371,7 +387,6 @@ export default function TripScreen({ navigation, route }) {
                 <View style={styles.pairPayRow}>
                   <View style={{ flex: 1, paddingRight: 10 }}>
                     <Text style={styles.pairPayLabel}>Płatność za parę</Text>
-                    <Text style={styles.pairPayHint}>Rozlicza po połowie obie osoby z pary</Text>
                   </View>
                   <Switch value={payForPair} onValueChange={setPayForPair} trackColor={{ false: COLORS.border, true: COLORS.primary }} thumbColor={COLORS.white} />
                 </View>
@@ -428,8 +443,8 @@ const styles = StyleSheet.create({
   expRight: { alignItems: 'flex-end', marginLeft: 8 },
   expAmountPLN: { color: COLORS.text, fontSize: 15, fontWeight: '700' },
   expAmountOrig: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
-  sharedBadge: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, marginTop: 4 },
-  sharedText: { fontSize: 10, fontWeight: '600' },
+  sharedBadge: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, marginTop: 4, maxWidth: 150 },
+  sharedText: { fontSize: 10, fontWeight: '600', textAlign: 'right' },
   emptyText: { textAlign: 'center', color: COLORS.textSecondary, marginTop: 40, fontSize: 15 },
   summaryContent: { padding: 16, paddingBottom: 40 },
   summaryHeader: { fontSize: 11, fontWeight: '700', color: COLORS.textSecondary, textTransform: 'uppercase', letterSpacing: 0.8, marginTop: 20, marginBottom: 10 },
@@ -454,7 +469,6 @@ const styles = StyleSheet.create({
   txTo: { flex: 1, color: COLORS.success, fontSize: 15, fontWeight: '600', textAlign: 'right' },
   doneBtn: { marginTop: 12, backgroundColor: '#12352f', borderWidth: 1, borderColor: COLORS.secondary, borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
   doneBtnText: { color: COLORS.secondary, fontWeight: '700', fontSize: 14 },
-  tolHint: { color: COLORS.textSecondary, fontSize: 11, marginTop: 2, marginBottom: 4 },
   addPayBtn: { backgroundColor: COLORS.surfaceVariant, borderRadius: 12, borderWidth: 1, borderColor: COLORS.primary, padding: 14, alignItems: 'center', marginTop: 16 },
   addPayBtnText: { color: COLORS.primary, fontWeight: '700', fontSize: 15 },
   payRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface, borderRadius: 12, padding: 14, marginBottom: 8, borderWidth: 1, borderColor: COLORS.border },
@@ -463,7 +477,6 @@ const styles = StyleSheet.create({
   payDate: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
   payAmount: { color: COLORS.secondary, fontSize: 15, fontWeight: '700' },
   payEdit: { fontSize: 14, marginLeft: 10 },
-  payHint: { color: COLORS.textSecondary, fontSize: 11, textAlign: 'center', marginTop: 8 },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: COLORS.primary, alignItems: 'center', justifyContent: 'center', elevation: 8 },
   fabIcon: { color: COLORS.white, fontSize: 32, lineHeight: 36 },
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'flex-end' },
@@ -478,7 +491,6 @@ const styles = StyleSheet.create({
   modalDeleteText: { color: COLORS.error, fontWeight: '700', fontSize: 15 },
   pairPayRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, padding: 14, marginTop: 14 },
   pairPayLabel: { color: COLORS.text, fontSize: 15, fontWeight: '500' },
-  pairPayHint: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
   fWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   fChip: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   fChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },

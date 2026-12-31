@@ -39,7 +39,6 @@ export default function CountryPicker({ visible, selected, onChange, onClose }) 
         {!drill && (
           <TextInput style={styles.search} placeholder="Szukaj kraju lub regionu (np. Teksas)..." placeholderTextColor={COLORS.textSecondary} value={query} onChangeText={setQuery} />
         )}
-        {drill && <Text style={styles.hint}>Zaznacz tylko te regiony, które odwiedziłeś — zostaną podświetlone na mapie.</Text>}
         <FlatList
           data={list}
           keyExtractor={(c) => c.id}
@@ -71,7 +70,6 @@ const styles = StyleSheet.create({
   title: { flex: 1, color: COLORS.text, fontSize: 17, fontWeight: '700', textAlign: 'center', marginHorizontal: 8 },
   back: { color: COLORS.primary, fontSize: 16, width: 60 },
   done: { color: COLORS.primary, fontSize: 16, fontWeight: '700' },
-  hint: { color: COLORS.textSecondary, fontSize: 12, paddingHorizontal: 16, paddingBottom: 8 },
   search: { backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, color: COLORS.text, fontSize: 15, marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 12 },
   row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 20, borderBottomWidth: 1, borderBottomColor: COLORS.border },
   rowOn: { backgroundColor: COLORS.surfaceVariant },

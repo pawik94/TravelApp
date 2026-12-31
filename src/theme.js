@@ -5,7 +5,7 @@ export const COLORS = {
   border:'#2C2C2C', error:'#E05555', success:'#4CAF50',
   warning:'#FFA726', white:'#FFFFFF',
 };
-export const PAYMENT_METHODS = ['Gotówka','Revolut','Karta','BLIK','Przelew','Inne'];
+export const DEFAULT_PAYMENT_METHODS = ['Karta','Gotówka'];
 export const CURRENCIES = ['PLN','EUR','USD','GBP','CZK','NOK','SEK','DKK','CHF','HUF','ISK','HRK','RON'];
 export const TABLE_B_CURRENCIES = ['ISK'];
 export const DEFAULT_CATEGORIES = [

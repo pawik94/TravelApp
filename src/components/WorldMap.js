@@ -142,16 +142,13 @@ export default function WorldMap({ visited = [], planned = [] }) {
   const { width: screenW } = useWindowDimensions();
   const [open, setOpen] = useState(false);
   const w = Math.max(200, screenW - 32);
-  const names = visited.map((id) => (COUNTRY_BY_ID[id] ? COUNTRY_BY_ID[id].name : null)).filter(Boolean).join(', ');
 
   return (
     <View>
       <TouchableOpacity activeOpacity={0.9} onPress={() => setOpen(true)} style={styles.mapBox}>
         <MapCanvas visited={visited} planned={planned} width={w - 2} />
       </TouchableOpacity>
-      <Text style={styles.zoomHint}>Dotknij mapy, aby powiększyć (obróć telefon, żeby zobaczyć ją większą)</Text>
       <Legend visited={visited} planned={planned} />
-      {visited.length > 0 && <Text style={styles.names}>{names}</Text>}
 
       <Modal visible={open} animationType="fade" statusBarTranslucent onRequestClose={() => setOpen(false)}>
         <StatusBar hidden={false} />
@@ -163,11 +160,9 @@ export default function WorldMap({ visited = [], planned = [] }) {
 
 const styles = StyleSheet.create({
   mapBox: { backgroundColor: COLORS.card, borderRadius: 10, overflow: 'hidden', borderWidth: 1, borderColor: COLORS.border, alignSelf: 'center' },
-  zoomHint: { color: COLORS.textSecondary, fontSize: 11, marginTop: 6 },
   legend: { flexDirection: 'row', alignItems: 'center', marginTop: 10 },
   legendDot: { width: 10, height: 10, borderRadius: 5, marginRight: 6 },
   legendText: { color: COLORS.textSecondary, fontSize: 12 },
-  names: { color: COLORS.textSecondary, fontSize: 12, marginTop: 8, lineHeight: 18 },
   full: { flex: 1, backgroundColor: COLORS.background, overflow: 'hidden' },
   legendFull: { position: 'absolute', left: 16, bottom: 18 },
   closeBtn: { position: 'absolute', top: (StatusBar.currentHeight || 28) + 8, right: 16, width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.6)', borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' },

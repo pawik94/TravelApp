@@ -5,10 +5,10 @@ import {
   Platform, ActivityIndicator,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { COLORS, CURRENCIES, PAYMENT_METHODS } from '../theme';
+import { COLORS, CURRENCIES } from '../theme';
 import {
   getExpenseById, getExpenseShares, getTravelers, getCategories,
-  insertExpense, updateExpense, getTripById, getPairs,
+  insertExpense, updateExpense, getTripById, getPairs, getPaymentMethods,
 } from '../database/db';
 import { fetchExchangeRate, formatDate, todayStr, toDateStr, parseDate, toNum } from '../utils/currency';
 import { buildSplitRows } from '../utils/split';
@@ -34,6 +34,7 @@ export default function AddExpenseScreen({ navigation, route }) {
   const [useManual, setUseManual] = useState(false);
   const [comment, setComment] = useState('');
   const [categoryId, setCategoryId] = useState(null);
+  const [methods, setMethods] = useState([]);
   const [method, setMethod] = useState('Karta');
 
   const [isShared, setIsShared] = useState(true);
@@ -61,10 +62,10 @@ export default function AddExpenseScreen({ navigation, route }) {
 
   useEffect(() => {
     const init = async () => {
-      const [tvl, cats, trip, prs] = await Promise.all([
-        getTravelers(tripId), getCategories(tripId), getTripById(tripId), getPairs(tripId),
+      const [tvl, cats, trip, prs, mths] = await Promise.all([
+        getTravelers(tripId), getCategories(tripId), getTripById(tripId), getPairs(tripId), getPaymentMethods(tripId),
       ]);
-      setTravelers(tvl); setCategories(cats); setPairs(prs);
+      setTravelers(tvl); setCategories(cats); setPairs(prs); setMethods(mths);
       const defCur = (trip && trip.default_currency) || 'EUR';
       setTripCurrency(defCur);
       if (expenseId) {
@@ -75,6 +76,9 @@ export default function AddExpenseScreen({ navigation, route }) {
         const inne = cats.find((c) => c.name.trim().toLowerCase() === 'inne');
         setCategoryId(inne ? inne.id : null);
         setCurrency(defCur);
+        const karta = mths.find((m) => m.name.trim().toLowerCase() === 'karta');
+        const first = karta || mths[0];
+        if (first) setMethod(first.name);
       }
       setReady(true);
     };
@@ -197,7 +201,9 @@ export default function AddExpenseScreen({ navigation, route }) {
   const travelerOptions = travelers.map((t) => ({ label: t.name, value: t.id }));
   const currencyOptions = [tripCurrency, 'PLN', ...CURRENCIES].filter((c, i, a) => a.indexOf(c) === i).map((c) => ({ label: c, value: c }));
   const categoryOptions = [{ label: '— brak —', value: null }, ...categories.map((c) => ({ label: c.name, value: c.id, color: c.color }))];
-  const methodOptions = PAYMENT_METHODS.map((m) => ({ label: m, value: m }));
+  // metody z ustawień podróży; metoda starego wydatku, której już nie ma na liście, zostaje wybieralna
+  const methodNames = methods.map((m) => m.name);
+  const methodOptions = [...methodNames, ...(method && !methodNames.includes(method) ? [method] : [])].map((m) => ({ label: m, value: m }));
 
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: COLORS.background }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -275,7 +281,6 @@ export default function AddExpenseScreen({ navigation, route }) {
         <View style={styles.switchRow}>
           <View style={{ flex: 1, paddingRight: 10 }}>
             <Text style={styles.switchLabel}>Wspólny (cała grupa)</Text>
-            <Text style={styles.switchHint}>{isShared ? 'Równo na wszystkie osoby' : 'Tylko wybrani'}</Text>
           </View>
           <Switch value={isShared} onValueChange={(v) => { setIsShared(v); if (v) { setSelTravelers([]); setSplitCustom(false); } }}
             trackColor={{ false: COLORS.border, true: COLORS.primary }} thumbColor={COLORS.white} />
@@ -348,7 +353,6 @@ export default function AddExpenseScreen({ navigation, route }) {
         <View style={[styles.switchRow, { marginTop: 10 }]}>
           <View style={{ flex: 1, paddingRight: 10 }}>
             <Text style={styles.switchLabel}>Wlicz do rozliczenia</Text>
-            <Text style={styles.switchHint}>{includeInSplit ? 'Wliczany do podziału' : 'Pominięty w rozliczeniu'}</Text>
           </View>
           <Switch value={includeInSplit} onValueChange={setIncludeInSplit} trackColor={{ false: COLORS.border, true: COLORS.secondary }} thumbColor={COLORS.white} />
         </View>
@@ -385,7 +389,6 @@ const styles = StyleSheet.create({
   tileTextActive: { color: COLORS.white, fontWeight: '700' },
   switchRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, padding: 14 },
   switchLabel: { color: COLORS.text, fontSize: 15, fontWeight: '500' },
-  switchHint: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
   sharesBox: { backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, padding: 14, marginTop: 8 },
   customRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
   customName: { color: COLORS.text, fontSize: 14, fontWeight: '600' },

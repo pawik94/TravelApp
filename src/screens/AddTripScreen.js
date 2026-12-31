@@ -198,7 +198,6 @@ export default function AddTripScreen({ navigation, route }) {
         <View style={[styles.switchRow, { marginTop: 14 }]}>
           <View style={{ flex: 1, paddingRight: 10 }}>
             <Text style={styles.switchLabel}>Podróż zakończona</Text>
-            <Text style={styles.switchHint}>Trafi do sekcji „Zakończone podróże” na liście</Text>
           </View>
           <Switch value={finished} onValueChange={setFinished} trackColor={{ false: COLORS.border, true: COLORS.primary }} thumbColor={COLORS.white} />
         </View>
@@ -218,7 +217,6 @@ export default function AddTripScreen({ navigation, route }) {
         <View style={[styles.switchRow, { marginTop: 10 }]}>
           <View style={{ flex: 1, paddingRight: 10 }}>
             <Text style={styles.switchLabel}>Liczy się jako 2 osoby</Text>
-            <Text style={styles.switchHint}>Np. znajoma para dodana jako jedno pole. W rozliczeniach będzie jedną pozycją.</Text>
           </View>
           <Switch value={newDouble} onValueChange={setNewDouble} trackColor={{ false: COLORS.border, true: COLORS.primary }} thumbColor={COLORS.white} />
         </View>
@@ -226,7 +224,6 @@ export default function AddTripScreen({ navigation, route }) {
         {travelers.length >= 2 && (
           <>
             <Text style={styles.section}>Pary</Text>
-            <Text style={styles.hint}>Pary ułatwiają dzielenie rachunków (np. w restauracji) i płatności za obie osoby naraz. W rozliczeniu każda osoba nadal jest osobno.</Text>
             {pairs.map((p) => (
               <View key={p.id} style={styles.pairRow}>
                 <Text style={styles.pairIcon}>👫</Text>
@@ -262,7 +259,6 @@ export default function AddTripScreen({ navigation, route }) {
             <View style={[styles.switchRow, { marginTop: 14 }]}>
               <View style={{ flex: 1, paddingRight: 10 }}>
                 <Text style={styles.switchLabel}>Liczy się jako 2 osoby</Text>
-                <Text style={styles.switchHint}>Np. znajoma para jako jedno pole</Text>
               </View>
               <Switch value={!!editT && editT.weight === 2} onValueChange={(v) => setEditT((e) => ({ ...e, weight: v ? 2 : 1 }))} trackColor={{ false: COLORS.border, true: COLORS.primary }} thumbColor={COLORS.white} />
             </View>
@@ -297,7 +293,6 @@ export default function AddTripScreen({ navigation, route }) {
 const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 40 },
   section: { fontSize: 12, fontWeight: '700', color: COLORS.textSecondary, textTransform: 'uppercase', letterSpacing: 0.8, marginTop: 20, marginBottom: 10 },
-  hint: { fontSize: 12, color: COLORS.textSecondary, marginBottom: 10 },
   input: { backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, color: COLORS.text, fontSize: 15, paddingHorizontal: 14, paddingVertical: 13, marginBottom: 10 },
   row: { flexDirection: 'row', marginBottom: 10 },
   dateBtn: { backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, padding: 12 },
@@ -309,7 +304,6 @@ const styles = StyleSheet.create({
   countryChipText: { color: COLORS.primaryLight, fontSize: 13, fontWeight: '600' },
   switchRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, padding: 14 },
   switchLabel: { color: COLORS.text, fontSize: 15, fontWeight: '500' },
-  switchHint: { color: COLORS.textSecondary, fontSize: 12, marginTop: 2 },
   travelerRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surfaceVariant, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 8 },
   travelerName: { flex: 1, color: COLORS.text, fontSize: 15 },
   removeBtn: { color: COLORS.error, fontSize: 18, fontWeight: '700' },

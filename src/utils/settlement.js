@@ -3,6 +3,33 @@ const r2 = (x) => Math.round(x * 100) / 100;
 // Różnica do tej kwoty (w zł) jest traktowana jako "rozliczone".
 export const SETTLE_TOLERANCE = 10;
 
+// Udział każdej osoby w kosztach wydatku: { [id uczestnika]: kwota w PLN }
+export const allocateExpense = (exp, travelers) => {
+  const w = {};
+  const out = {};
+  travelers.forEach((t) => { w[t.id] = Number(t.weight) || 1; out[t.id] = 0; });
+  const totalWeight = travelers.reduce((s, t) => s + w[t.id], 0);
+  const amount = parseFloat(exp.amount_pln) || 0;
+  const shares = exp.is_shared ? [] : (exp.shares || []).filter((s) => w[s.traveler_id] !== undefined);
+
+  if (shares.length === 0) {
+    // wydatek wspólny: równo na osoby (uczestnik z wagą 2 = 2 osoby)
+    travelers.forEach((t) => { out[t.id] += (amount * w[t.id]) / totalWeight; });
+    return out;
+  }
+  if (shares.some((s) => s.custom_amount != null)) {
+    const sumCustom = shares.reduce((s, x) => s + (parseFloat(x.custom_amount) || 0), 0);
+    if (sumCustom > 0) {
+      const factor = amount / sumCustom; // zabezpieczenie, gdyby suma kwot nie zgadzała się z kwotą wydatku
+      shares.forEach((s) => { out[s.traveler_id] += (parseFloat(s.custom_amount) || 0) * factor; });
+      return out;
+    }
+  }
+  const sw = shares.reduce((s, x) => s + w[x.traveler_id], 0);
+  shares.forEach((s) => { out[s.traveler_id] += (amount * w[s.traveler_id]) / sw; });
+  return out;
+};
+
 // Rozliczenie jest ZAWSZE na poziomie pojedynczych osób — także w parze (np. Jakub i Beata rozliczają się ze sobą).
 // Uczestnik z wagą 2 (np. znajoma para wpisana jako jedno pole) to jedna pozycja liczona jako 2 osoby.
 // Pary służą tylko do wygodnego dzielenia rachunków i do płatności "za parę".
@@ -11,30 +38,12 @@ export const calculateSettlement = (travelers, expenses, payments = [], pairs = 
   travelers.forEach((t) => {
     byId[t.id] = { id: t.id, name: t.name, weight: Number(t.weight) || 1, paid: 0, shouldPay: 0, sent: 0, received: 0 };
   });
-  const totalWeight = travelers.reduce((s, t) => s + (Number(t.weight) || 1), 0);
 
   expenses.forEach((exp) => {
     const amount = parseFloat(exp.amount_pln) || 0;
     if (byId[exp.paid_by]) byId[exp.paid_by].paid += amount;
-
-    const shares = exp.is_shared ? [] : (exp.shares || []).filter((s) => byId[s.traveler_id]);
-
-    if (shares.length === 0) {
-      // wydatek wspólny: równo na osoby (uczestnik z wagą 2 = 2 osoby)
-      travelers.forEach((t) => { byId[t.id].shouldPay += (amount * byId[t.id].weight) / totalWeight; });
-      return;
-    }
-
-    if (shares.some((s) => s.custom_amount != null)) {
-      const sumCustom = shares.reduce((s, x) => s + (parseFloat(x.custom_amount) || 0), 0);
-      if (sumCustom > 0) {
-        const factor = amount / sumCustom; // zabezpieczenie, gdyby suma kwot nie zgadzała się z kwotą wydatku
-        shares.forEach((s) => { byId[s.traveler_id].shouldPay += (parseFloat(s.custom_amount) || 0) * factor; });
-        return;
-      }
-    }
-    const w = shares.reduce((s, x) => s + byId[x.traveler_id].weight, 0);
-    shares.forEach((s) => { byId[s.traveler_id].shouldPay += (amount * byId[s.traveler_id].weight) / w; });
+    const alloc = allocateExpense(exp, travelers);
+    travelers.forEach((t) => { byId[t.id].shouldPay += alloc[t.id]; });
   });
 
   payments.forEach((p) => {

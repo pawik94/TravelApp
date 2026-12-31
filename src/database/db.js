@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import { DEFAULT_CATEGORIES } from '../theme';
+import { DEFAULT_CATEGORIES, DEFAULT_PAYMENT_METHODS } from '../theme';
 
 let _db = null;
 
@@ -36,6 +36,9 @@ const _initDB = async (db) => {
     );
     CREATE TABLE IF NOT EXISTS categories (
       id INTEGER PRIMARY KEY AUTOINCREMENT, trip_id INTEGER NOT NULL, name TEXT NOT NULL, color TEXT DEFAULT '#757575'
+    );
+    CREATE TABLE IF NOT EXISTS payment_methods (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, trip_id INTEGER NOT NULL, name TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS expenses (
       id INTEGER PRIMARY KEY AUTOINCREMENT, trip_id INTEGER NOT NULL, paid_by INTEGER NOT NULL,
@@ -74,12 +77,25 @@ const _initDB = async (db) => {
   for (const m of migrations) {
     try { await db.execAsync(m); } catch (_) {}
   }
+
+  // Jednorazowo: istniejące podróże dostają domyślne metody płatności (Karta, Gotówka)
+  const v = await db.getFirstAsync('PRAGMA user_version');
+  if (!v || !v.user_version) {
+    const tripsWithout = await db.getAllAsync('SELECT id FROM trips WHERE id NOT IN (SELECT DISTINCT trip_id FROM payment_methods)');
+    for (const t of tripsWithout) {
+      for (const name of DEFAULT_PAYMENT_METHODS) {
+        await db.runAsync('INSERT INTO payment_methods (trip_id,name) VALUES (?,?)', [t.id, name]);
+      }
+    }
+    await db.execAsync('PRAGMA user_version = 1');
+  }
 };
 
 // ─── TRIPS ───────────────────────────────────────────────────────────────────
 export const getTrips = async () => {
   const db = await getDB();
-  return db.getAllAsync('SELECT * FROM trips ORDER BY sort_order ASC, created_at DESC, id DESC');
+  return db.getAllAsync(`SELECT * FROM trips
+    ORDER BY CASE WHEN start_date IS NULL OR start_date = '' THEN 0 ELSE 1 END ASC, start_date DESC, created_at DESC, id DESC`);
 };
 export const getTripById = async (id) => { const db = await getDB(); return db.getFirstAsync('SELECT * FROM trips WHERE id=?', [id]); };
 export const getTripStats = async (tripId) => {
@@ -89,16 +105,17 @@ export const getTripStats = async (tripId) => {
 
 export const insertTrip = async (trip) => {
   const db = await getDB();
-  const row = await db.getFirstAsync('SELECT COALESCE(MIN(sort_order), 0) AS m FROM trips');
-  const sortOrder = ((row && row.m) || 0) - 1; // nowa podróż ląduje na górze listy
   const r = await db.runAsync(
-    'INSERT INTO trips (name,destination,start_date,end_date,comment,default_currency,sort_order,finished,countries) VALUES (?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO trips (name,destination,start_date,end_date,comment,default_currency,finished,countries) VALUES (?,?,?,?,?,?,?,?)',
     [trip.name, trip.destination || '', trip.start_date || '', trip.end_date || '', trip.comment || '',
-     trip.default_currency || 'EUR', sortOrder, trip.finished ? 1 : 0, trip.countries || '']
+     trip.default_currency || 'EUR', trip.finished ? 1 : 0, trip.countries || '']
   );
   const tripId = r.lastInsertRowId;
   for (const cat of DEFAULT_CATEGORIES) {
     await db.runAsync('INSERT INTO categories (trip_id,name,color) VALUES (?,?,?)', [tripId, cat.name, cat.color]);
+  }
+  for (const name of DEFAULT_PAYMENT_METHODS) {
+    await db.runAsync('INSERT INTO payment_methods (trip_id,name) VALUES (?,?)', [tripId, name]);
   }
   return tripId;
 };
@@ -116,26 +133,20 @@ export const setTripFinished = async (id, finished) => {
   const db = await getDB();
   await db.runAsync('UPDATE trips SET finished=? WHERE id=?', [finished ? 1 : 0, id]);
 };
-export const reorderTrips = async (orderedIds) => {
+// Surowe dane do statystyk wszystkich podróży (liczy je utils/ourStats.js)
+export const getStatsData = async () => {
   const db = await getDB();
-  for (let i = 0; i < orderedIds.length; i++) {
-    await db.runAsync('UPDATE trips SET sort_order=? WHERE id=?', [i, orderedIds[i]]);
-  }
+  const trips = await db.getAllAsync('SELECT id, start_date, created_at FROM trips');
+  const travelers = await db.getAllAsync('SELECT id, trip_id, name, weight FROM travelers');
+  const expenses = await db.getAllAsync(`SELECT e.id, e.trip_id, e.paid_by, e.amount_pln, e.is_shared, e.include_in_split,
+      COALESCE(c.name,'Bez kategorii') AS cat, c.color AS color
+    FROM expenses e LEFT JOIN categories c ON e.category_id = c.id`);
+  const shares = await db.getAllAsync('SELECT expense_id, traveler_id, custom_amount FROM expense_shares');
+  return { trips, travelers, expenses, shares };
 };
-
-// Koszty wszystkich podróży: rok (wg daty rozpoczęcia podróży) x kategoria
-export const getGlobalStats = async () => {
+export const getAllTravelers = async () => {
   const db = await getDB();
-  return db.getAllAsync(`
-    SELECT COALESCE(NULLIF(substr(t.start_date,1,4),''), substr(t.created_at,1,4)) AS year,
-           COALESCE(c.name,'Bez kategorii') AS cat,
-           COALESCE(MIN(c.color),'#757575') AS color,
-           SUM(e.amount_pln) AS total
-    FROM expenses e
-    JOIN trips t ON e.trip_id = t.id
-    LEFT JOIN categories c ON e.category_id = c.id
-    GROUP BY year, COALESCE(c.name,'Bez kategorii')
-    ORDER BY year DESC`);
+  return db.getAllAsync('SELECT id, trip_id, name, weight FROM travelers ORDER BY id');
 };
 
 // ─── TRAVELERS ───────────────────────────────────────────────────────────────
@@ -174,12 +185,27 @@ export const insertCategory = async (tripId, name, color) => { const db = await 
 export const updateCategory = async (id, name, color) => { const db = await getDB(); await db.runAsync('UPDATE categories SET name=?,color=? WHERE id=?', [name, color, id]); };
 export const deleteCategory = async (id) => { const db = await getDB(); await db.runAsync('DELETE FROM categories WHERE id=?', [id]); };
 
+// ─── PAYMENT METHODS ─────────────────────────────────────────────────────────
+export const getPaymentMethods = async (tripId) => { const db = await getDB(); return db.getAllAsync('SELECT * FROM payment_methods WHERE trip_id=? ORDER BY id', [tripId]); };
+export const insertPaymentMethod = async (tripId, name) => { const db = await getDB(); const r = await db.runAsync('INSERT INTO payment_methods (trip_id,name) VALUES (?,?)', [tripId, name]); return r.lastInsertRowId; };
+export const updatePaymentMethod = async (id, name) => {
+  const db = await getDB();
+  const old = await db.getFirstAsync('SELECT trip_id, name FROM payment_methods WHERE id=?', [id]);
+  await db.runAsync('UPDATE payment_methods SET name=? WHERE id=?', [name, id]);
+  if (old && old.name !== name) await db.runAsync('UPDATE expenses SET method=? WHERE trip_id=? AND method=?', [name, old.trip_id, old.name]); // istniejące wydatki idą za nową nazwą
+};
+export const deletePaymentMethod = async (id) => { const db = await getDB(); await db.runAsync('DELETE FROM payment_methods WHERE id=?', [id]); };
+
 // ─── EXPENSES ────────────────────────────────────────────────────────────────
 export const getExpenses = async (tripId) => {
   const db = await getDB();
   return db.getAllAsync(`SELECT e.*, t.name AS payer_name, c.name AS category_name, c.color AS category_color
     FROM expenses e LEFT JOIN travelers t ON e.paid_by=t.id LEFT JOIN categories c ON e.category_id=c.id
     WHERE e.trip_id=? ORDER BY e.date DESC, e.id DESC`, [tripId]);
+};
+export const getTripShares = async (tripId) => {
+  const db = await getDB();
+  return db.getAllAsync('SELECT es.expense_id, es.traveler_id FROM expense_shares es JOIN expenses e ON es.expense_id=e.id WHERE e.trip_id=?', [tripId]);
 };
 export const getExpenseById = async (id) => { const db = await getDB(); return db.getFirstAsync('SELECT * FROM expenses WHERE id=?', [id]); };
 export const getExpenseShares = async (expenseId) => {
